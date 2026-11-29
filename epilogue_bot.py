@@ -106,6 +106,23 @@ def verify(cfg):
         return bool(m and staff & set(m["roles"]))
 
     msgs = api("GET", f"/channels/{ch}/messages?limit={cfg.get('scan_limit', 100)}") or []
+    # 새 글에 안내 이모지를 미리 달아 운영진이 클릭만 하도록 함
+    preset = cfg.get("auto_reactions", [])
+    if preset:
+        cutoff = (time.time() - cfg.get("auto_reaction_hours", 48) * 3600) * 1000
+        for m in msgs:
+            if m["author"].get("bot") or m.get("type", 0) not in (0, 19):
+                continue
+            if snow_ms(m["id"]) < cutoff:
+                continue
+            mine = {norm(r["emoji"]["name"]) for r in m.get("reactions", []) if r.get("me")}
+            for name in preset:
+                if norm(name) in mine:
+                    continue
+                log(f"{m['id']}: 안내 이모지 {name} 추가")
+                if not DRY:
+                    api("PUT", f"/channels/{ch}/messages/{m['id']}/reactions/{urllib.parse.quote(name)}/@me")
+                    time.sleep(0.4)
     granted = 0
     events = []
     for m in msgs:
