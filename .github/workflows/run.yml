@@ -1,0 +1,49 @@
+name: 에필로그 봇
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "시험 실행 (실제 반영 없이 결과만 확인)"
+        type: boolean
+        default: false
+  schedule:
+    - cron: "17 * * * *"   # 백업용: 외부 스케줄러(cron-job.org)가 멈춰도 매시간 실행
+
+permissions:
+  contents: write   # epilogue_state.json 저장용
+
+concurrency:
+  group: epilogue-bot
+  cancel-in-progress: false
+
+jobs:
+  run:
+    # 저장소 변수 EPILOGUE_MODE: dry = 미리보기, live = 실제 반영, 비어 있으면 중지
+    if: vars.EPILOGUE_MODE != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 에필로그 봇 실행
+        env:
+          DISCORD_TOKEN: ${{ secrets.EPILOGUE_DISCORD_TOKEN }}
+          DRY_RUN: ${{ vars.EPILOGUE_MODE == 'live' && !inputs.dry_run && 'false' || 'true' }}
+        run: python epilogue_bot.py auto epilogue_config.json
+
+      - name: 기록 저장
+        if: always()
+        run: |
+          git add -A epilogue_state.json 2>/dev/null || true
+          if ! git diff --cached --quiet; then
+            git config user.name "epilogue-bot"
+            git config user.email "epilogue-bot@users.noreply.github.com"
+            git commit -m "state 갱신"
+            git pull --rebase -q || true
+            git push
+          fi
