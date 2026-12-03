@@ -12,6 +12,8 @@
 """
 import json
 import os
+import socket
+import ssl
 import sys
 import time
 import urllib.error
@@ -34,10 +36,11 @@ def api(method, path, body=None, reason=None):
         headers["Content-Type"] = "application/json"
     if reason:
         headers["X-Audit-Log-Reason"] = urllib.parse.quote(reason)
-    for _ in range(5):
+    last_err = None
+    for attempt in range(6):
         req = urllib.request.Request(API + path, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=30) as r:
+            with urllib.request.urlopen(req, timeout=60) as r:
                 raw = r.read()
                 return json.loads(raw) if raw else None
         except urllib.error.HTTPError as e:
@@ -48,7 +51,18 @@ def api(method, path, body=None, reason=None):
                 continue
             if e.code == 404:
                 return None
+            if e.code >= 500:  # 디스코드 서버 일시 오류는 재시도
+                last_err = RuntimeError(f"{method} {path} -> {e.code}")
+                time.sleep(2 * (attempt + 1))
+                continue
             raise RuntimeError(f"{method} {path} -> {e.code} {payload[:200]!r}")
+        except (urllib.error.URLError, socket.timeout, TimeoutError, ssl.SSLError, ConnectionError) as e:
+            # 핸드셰이크/읽기 타임아웃 등 일시적 네트워크 오류는 대기 후 재시도
+            last_err = e
+            time.sleep(3 * (attempt + 1))
+            continue
+    if last_err:
+        raise RuntimeError(f"{method} {path}: 재시도 후에도 실패 ({last_err})")
     raise RuntimeError(f"{method} {path}: 요청 제한(429)이 계속됨")
 
 
