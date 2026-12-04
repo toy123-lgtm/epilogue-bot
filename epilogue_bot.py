@@ -325,9 +325,53 @@ def poll(cfg):
     log("poll 완료")
 
 
+def check(cfg):
+    """투표 채널에서 봇 권한과 멘션 역할 설정을 읽기만 해서 점검 (아무것도 바꾸지 않음)."""
+    g = cfg["guild_id"]
+    pc = cfg.get("poll", {})
+    chans = api("GET", f"/guilds/{g}/channels") or []
+    ch = pc.get("channel_id")
+    if ch:
+        c = next((x for x in chans if x["id"] == ch), None)
+    else:
+        hit = [x for x in chans if x.get("type") == 0 and pc.get("channel_name", "일정-신청") in x.get("name", "")]
+        print(f"채널 후보 {len(hit)}개: {[x['name'] for x in hit]}")
+        c = hit[0] if len(hit) == 1 else None
+    if not c:
+        print("❌ 투표 채널을 하나로 특정하지 못함")
+        return
+    roles = {r["id"]: r for r in api("GET", f"/guilds/{g}/roles") or []}
+    me = api("GET", "/users/@me")["id"]
+    m = api("GET", f"/guilds/{g}/members/{me}")
+    perms = int(roles[g]["permissions"])
+    for rid in m["roles"]:
+        perms |= int(roles[rid]["permissions"])
+    admin = bool(perms & (1 << 3))
+    ow = {o["id"]: o for o in c.get("permission_overwrites", [])}
+    def apply(o):
+        nonlocal perms
+        perms = (perms & ~int(o["deny"])) | int(o["allow"])
+    if g in ow:
+        apply(ow[g])
+    a = d = 0
+    for rid in m["roles"]:
+        if rid in ow:
+            a |= int(ow[rid]["allow"]); d |= int(ow[rid]["deny"])
+    perms = (perms & ~d) | a
+    if me in ow:
+        apply(ow[me])
+    print(f"채널: {c['name']} / 봇 역할: {[roles[r]['name'] for r in m['roles']]} / 관리자: {admin}")
+    for name, bit in (("채널 보기", 10), ("메시지 보내기", 11), ("모든 역할 멘션", 17), ("투표 만들기", 49)):
+        print(("✅ " if admin or perms & (1 << bit) else "❌ ") + name)
+    rid = pc.get("mention_role_id")
+    if rid:
+        r = roles.get(rid)
+        print(f"멘션 역할: {r['name'] if r else '없음'} / 누구나 멘션 가능: {r and r.get('mentionable')}")
+
+
 def main():
     from datetime import datetime, timezone
-    tasks = ("verify", "audit", "unpaid", "poll", "auto")
+    tasks = ("verify", "audit", "unpaid", "poll", "check", "auto")
     if len(sys.argv) < 2 or sys.argv[1] not in tasks:
         sys.exit("사용법: python epilogue_bot.py verify|audit|unpaid|poll|auto [config.json]")
     with open(sys.argv[2] if len(sys.argv) > 2 else "config.json", encoding="utf-8") as f:
@@ -347,6 +391,9 @@ def main():
                 pass
             return False
 
+    if task == "check":
+        check(cfg)
+        return
     if task in ("verify", "auto"):
         run("verify", verify)
     if task in ("audit", "auto"):
