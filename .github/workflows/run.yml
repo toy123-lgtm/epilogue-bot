@@ -8,9 +8,9 @@ on:
         type: boolean
         default: false
       task:
-        description: "실행할 작업 (auto = 평소 동작, check = 투표 채널 권한 점검)"
+        description: "실행할 작업 (auto = 평소 동작, check = 투표 채널 권한 점검, suggest = 출발 시간대 제안)"
         type: choice
-        options: [auto, check]
+        options: [auto, check, suggest]
         default: auto
   schedule:
     - cron: "17 * * * *"   # 백업용: 외부 스케줄러(cron-job.org)가 멈춰도 매시간 실행
