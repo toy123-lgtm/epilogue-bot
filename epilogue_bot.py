@@ -410,6 +410,10 @@ def find_poll(cfg, ch):
     """채널 최근 글 중 봇이 올린 혼테일 투표(없으면 아무 혼테일 투표)를 찾음."""
     msgs = api("GET", f"/channels/{ch}/messages?limit=50") or []
     polls = [m for m in msgs if m.get("poll") and "혼테일" in m["poll"]["question"].get("text", "")]
+    if not polls:
+        anyp = sum(1 for m in msgs if m.get("poll"))
+        empty = sum(1 for m in msgs if not m.get("content") and not m.get("poll") and not m.get("embeds"))
+        print(f"투표 찾기: 최근 글 {len(msgs)}개, 투표 {anyp}개, 내용 빈 글 {empty}개", flush=True)
     return polls[0] if polls else None
 
 
