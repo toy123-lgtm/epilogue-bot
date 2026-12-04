@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """에필로그 디스코드 운영 봇 (표준 라이브러리만 사용, 설치 불필요)
 
-사용법: python epilogue_bot.py verify|audit|unpaid|auto [config.json]
+사용법: python epilogue_bot.py verify|audit|unpaid|poll|auto [config.json]
   verify = 가입-인증 글의 운영진 반응(✅/🎫)을 보고 역할 지급
   audit  = 감사 로그에서 수동 역할 변경(길드원/손님)을 찾아 로그 채널에 기록
   unpaid = 분배금 포럼의 미지급 글 목록 게시
-  auto   = verify + audit 실행, 월요일 21:00(KST) 이후 첫 실행 때 unpaid도 실행(하루 1회)
+  poll   = 일정-신청 채널에 이번 주말(금/토/일) 혼테일 참여 가능 시간 투표 게시
+  auto   = verify + audit 실행, 월요일 17:00(KST) 이후 첫 실행 때 poll,
+           월요일 21:00(KST) 이후 첫 실행 때 unpaid도 실행(각각 하루 1회)
 환경변수:
   DISCORD_TOKEN  봇 토큰 (GitHub Secrets에 저장)
   DRY_RUN        기본 true. 'false'일 때만 실제로 역할 지급/메시지 게시/기록 저장
@@ -284,11 +286,94 @@ def unpaid(cfg):
     log(f"unpaid 완료: {total}건")
 
 
+def poll(cfg):
+    """일정-신청 채널에 이번 주말(금/토/일) 혼테일 참여 가능 시간대 투표를 게시."""
+    from datetime import datetime, timedelta, timezone
+    pc = cfg.get("poll", {})
+    ch = pc.get("channel_id")
+    if not ch:  # 채널 ID가 없으면 이름으로 찾음
+        key = pc.get("channel_name", "일정-신청")
+        chans = api("GET", f"/guilds/{cfg['guild_id']}/channels") or []
+        hit = [c for c in chans if c.get("type") == 0 and key in c.get("name", "")]
+        if len(hit) != 1:
+            raise RuntimeError(f"투표 채널 '{key}'을(를) {len(hit)}개 찾음. 설정의 poll.channel_id를 지정해 주세요.")
+        ch = hit[0]["id"]
+    kst = datetime.now(timezone(timedelta(hours=9)))
+    fri = kst.date() + timedelta(days=(4 - kst.weekday()) % 7)
+    sun = fri + timedelta(days=2)
+    dates = f"{fri.month}/{fri.day}~{sun.month}/{sun.day}"
+    question = pc.get("question", "이번 주말({dates}) 혼테일 가능한 시간대를 모두 골라 주세요 (금/토/일 저녁)")
+    answers = pc.get("answers") or [f"{d} ({t})" for d in ("금", "토", "일")
+                                    for t in ("18-20", "20-22", "22-24")] + ["불참 or 별도 일정 조율 DM"]
+    body = {
+        "poll": {
+            "question": {"text": question.format(dates=dates)[:300]},
+            "answers": [{"poll_media": {"text": a[:55]}} for a in answers[:10]],
+            "duration": int(pc.get("duration_hours", 72)),
+            "allow_multiselect": True,
+        },
+        "allowed_mentions": {"parse": [], "roles": []},
+    }
+    mention = pc.get("mention_role_id")
+    if mention:
+        body["content"] = f"<@&{mention}>"
+        body["allowed_mentions"]["roles"] = [mention]
+    log(f"투표 게시 -> 채널 {ch}: {body['poll']['question']['text']} / 항목 {len(answers[:10])}개")
+    if not DRY:
+        api("POST", f"/channels/{ch}/messages", body)
+        notify(cfg, f"🗳️ **주말 혼테일 투표 게시** <#{ch}> ({dates}, {body['poll']['duration']}시간)")
+    log("poll 완료")
+
+
+def check(cfg):
+    """투표 채널에서 봇 권한과 멘션 역할 설정을 읽기만 해서 점검 (아무것도 바꾸지 않음)."""
+    g = cfg["guild_id"]
+    pc = cfg.get("poll", {})
+    chans = api("GET", f"/guilds/{g}/channels") or []
+    ch = pc.get("channel_id")
+    if ch:
+        c = next((x for x in chans if x["id"] == ch), None)
+    else:
+        hit = [x for x in chans if x.get("type") == 0 and pc.get("channel_name", "일정-신청") in x.get("name", "")]
+        print(f"채널 후보 {len(hit)}개: {[x['name'] for x in hit]}")
+        c = hit[0] if len(hit) == 1 else None
+    if not c:
+        print("❌ 투표 채널을 하나로 특정하지 못함")
+        return
+    roles = {r["id"]: r for r in api("GET", f"/guilds/{g}/roles") or []}
+    me = api("GET", "/users/@me")["id"]
+    m = api("GET", f"/guilds/{g}/members/{me}")
+    perms = int(roles[g]["permissions"])
+    for rid in m["roles"]:
+        perms |= int(roles[rid]["permissions"])
+    admin = bool(perms & (1 << 3))
+    ow = {o["id"]: o for o in c.get("permission_overwrites", [])}
+    def apply(o):
+        nonlocal perms
+        perms = (perms & ~int(o["deny"])) | int(o["allow"])
+    if g in ow:
+        apply(ow[g])
+    a = d = 0
+    for rid in m["roles"]:
+        if rid in ow:
+            a |= int(ow[rid]["allow"]); d |= int(ow[rid]["deny"])
+    perms = (perms & ~d) | a
+    if me in ow:
+        apply(ow[me])
+    print(f"채널: {c['name']} / 봇 역할: {[roles[r]['name'] for r in m['roles']]} / 관리자: {admin}")
+    for name, bit in (("채널 보기", 10), ("메시지 보내기", 11), ("모든 역할 멘션", 17), ("투표 만들기", 49)):
+        print(("✅ " if admin or perms & (1 << bit) else "❌ ") + name)
+    rid = pc.get("mention_role_id")
+    if rid:
+        r = roles.get(rid)
+        print(f"멘션 역할: {r['name'] if r else '없음'} / 누구나 멘션 가능: {r and r.get('mentionable')}")
+
+
 def main():
     from datetime import datetime, timezone
-    tasks = ("verify", "audit", "unpaid", "auto")
+    tasks = ("verify", "audit", "unpaid", "poll", "check", "auto")
     if len(sys.argv) < 2 or sys.argv[1] not in tasks:
-        sys.exit("사용법: python epilogue_bot.py verify|audit|unpaid|auto [config.json]")
+        sys.exit("사용법: python epilogue_bot.py verify|audit|unpaid|poll|auto [config.json]")
     with open(sys.argv[2] if len(sys.argv) > 2 else "config.json", encoding="utf-8") as f:
         cfg = json.load(f)
     task = sys.argv[1]
@@ -306,12 +391,24 @@ def main():
                 pass
             return False
 
+    if task == "check":
+        check(cfg)
+        return
     if task in ("verify", "auto"):
         run("verify", verify)
     if task in ("audit", "auto"):
         run("audit", audit)
     now = datetime.now(timezone.utc)
     today = now.strftime("%Y-%m-%d")
+    st = load_state()
+    # 월요일 17:00 KST(= 08:00 UTC) 이후 첫 실행 때 주말 투표 1회 게시
+    poll_due = (task == "auto" and cfg.get("poll", {}).get("enabled", True)
+                and now.weekday() == 0 and now.hour >= 8 and st.get("poll_last") != today)
+    if task == "poll" or poll_due:
+        if run("poll", poll) and poll_due and not DRY:
+            st = load_state()
+            st["poll_last"] = today  # 같은 날 중복 게시 방지
+            save_state(st)
     st = load_state()
     due = task == "auto" and now.weekday() == 0 and now.hour >= 12 and st.get("unpaid_last") != today
     if task == "unpaid" or due:

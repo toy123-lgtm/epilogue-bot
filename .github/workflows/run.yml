@@ -7,6 +7,11 @@ on:
         description: "시험 실행 (실제 반영 없이 결과만 확인)"
         type: boolean
         default: false
+      task:
+        description: "실행할 작업 (auto = 평소 동작, check = 투표 채널 권한 점검)"
+        type: choice
+        options: [auto, check]
+        default: auto
   schedule:
     - cron: "17 * * * *"   # 백업용: 외부 스케줄러(cron-job.org)가 멈춰도 매시간 실행
 
@@ -34,7 +39,7 @@ jobs:
         env:
           DISCORD_TOKEN: ${{ secrets.EPILOGUE_DISCORD_TOKEN }}
           DRY_RUN: ${{ vars.EPILOGUE_MODE == 'live' && !inputs.dry_run && 'false' || 'true' }}
-        run: python epilogue_bot.py auto epilogue_config.json
+        run: python epilogue_bot.py ${{ inputs.task || 'auto' }} epilogue_config.json
 
       - name: 기록 저장
         if: always()
