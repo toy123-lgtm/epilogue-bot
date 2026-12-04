@@ -52,5 +52,10 @@
     "🎫",
     "✅",
     "⚔️"
-  ]
+  ],
+  "poll": {
+    "enabled": true,
+    "channel_name": "일정-신청",
+    "duration_hours": 72
+  }
 }
