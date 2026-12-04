@@ -315,7 +315,11 @@ def poll(cfg):
         body["allowed_mentions"]["roles"] = [mention]
     log(f"투표 게시 -> 채널 {ch}: {body['poll']['question']['text']} / 항목 {len(answers[:10])}개")
     if not DRY:
-        api("POST", f"/channels/{ch}/messages", body)
+        posted = api("POST", f"/channels/{ch}/messages", body)
+        if posted:
+            st = load_state()
+            st["poll_message"] = {"channel_id": ch, "id": posted["id"]}  # 목요일 집계용
+            save_state(st)
         notify(cfg, f"🗳️ **주말 혼테일 투표 게시** <#{ch}> ({dates}, {body['poll']['duration']}시간)")
     log("poll 완료")
 
@@ -437,10 +441,16 @@ def suggest(cfg):
     max_missing = int(sc.get("max_missing_required", 2))
     offset = int(sc.get("depart_offset_hours", 1))  # 22-24 시간대 -> 23시 출발
     g = cfg["guild_id"]
-    ch = poll_channel(cfg)
-    m = find_poll(cfg, ch)
-    if not m:
-        raise RuntimeError("최근 혼테일 투표를 찾지 못함")
+    saved = load_state().get("poll_message")
+    if saved:  # 봇이 올린 투표는 ID로 바로 읽음 (메시지 내용 인텐트 없이도 가능)
+        ch = saved["channel_id"]
+        m = api("GET", f"/channels/{ch}/messages/{saved['id']}")
+    else:
+        ch = poll_channel(cfg)
+        m = find_poll(cfg, ch)
+    if not m or not m.get("poll"):
+        raise RuntimeError("최근 혼테일 투표를 찾지 못함. 봇이 올린 투표가 아니면 개발자 포털에서 "
+                           "Message Content Intent를 켜야 읽을 수 있습니다.")
     names = {}
 
     def name_of(u):
