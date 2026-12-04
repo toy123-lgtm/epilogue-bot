@@ -6,6 +6,8 @@
   audit  = 감사 로그에서 수동 역할 변경(길드원/손님)을 찾아 로그 채널에 기록
   unpaid = 분배금 포럼의 미지급 글 목록 게시
   poll   = 일정-신청 채널에 이번 주말(금/토/일) 혼테일 참여 가능 시간 투표 게시
+  suggest= 최근 투표를 집계해 출발 가능 시간대를 운영진 채널에 제안 (목 17:00 KST 자동)
+  check  = 투표 채널 권한 점검 (읽기만 함)
   auto   = verify + audit 실행, 월요일 17:00(KST) 이후 첫 실행 때 poll,
            월요일 21:00(KST) 이후 첫 실행 때 unpaid도 실행(각각 하루 1회)
 환경변수:
@@ -290,14 +292,7 @@ def poll(cfg):
     """일정-신청 채널에 이번 주말(금/토/일) 혼테일 참여 가능 시간대 투표를 게시."""
     from datetime import datetime, timedelta, timezone
     pc = cfg.get("poll", {})
-    ch = pc.get("channel_id")
-    if not ch:  # 채널 ID가 없으면 이름으로 찾음
-        key = pc.get("channel_name", "일정-신청")
-        chans = api("GET", f"/guilds/{cfg['guild_id']}/channels") or []
-        hit = [c for c in chans if c.get("type") == 0 and key in c.get("name", "")]
-        if len(hit) != 1:
-            raise RuntimeError(f"투표 채널 '{key}'을(를) {len(hit)}개 찾음. 설정의 poll.channel_id를 지정해 주세요.")
-        ch = hit[0]["id"]
+    ch = poll_channel(cfg)
     kst = datetime.now(timezone(timedelta(hours=9)))
     fri = kst.date() + timedelta(days=(4 - kst.weekday()) % 7)
     sun = fri + timedelta(days=2)
@@ -369,11 +364,166 @@ def check(cfg):
         print(f"멘션 역할: {r['name'] if r else '없음'} / 누구나 멘션 가능: {r and r.get('mentionable')}")
 
 
+JOB_KEYS = [  # (직업, 닉네임에서 찾을 표기)
+    ("비숍", ("비숍", "숍")), ("나로", ("나로", "나이트로드")), ("보마", ("보마", "보우마스터")),
+    ("닼나", ("닼나", "닥나", "다크나이트")), ("섀도어", ("섀도", "섀도어", "새도", "쉐도", "셰도")),
+    ("팔라딘", ("팔라", "팔라딘")), ("배메", ("배메", "배틀메이지")), ("바이퍼", ("바이퍼",)),
+    ("캡틴", ("캡틴",)), ("신궁", ("신궁",)), ("히어로", ("히어로",)),
+]
+# 필수 직업군: 역할 이름 -> 맡을 수 있는 직업
+REQUIRED = [("숍", ("비숍",))] * 3 + [("뻥", ("닼나",)), ("샤프", ("보마",)), ("갠유", ("섀도어", "팔라딘"))]
+SLOT_RE = __import__("re").compile(r"([금토일])\s*\(?\s*(\d{1,2})\s*-\s*(\d{1,2})")
+
+
+def jobs_of(name):
+    """서버 닉네임(닉/직업/레벨)에서 직업 목록 추출. '실떡/나로/16n 비숍/14n'처럼 여러 개면 모두."""
+    import re
+    found = []
+    rest = name.split("/", 1)[1] if "/" in name else name  # 첫 칸(캐릭터 이름)은 제외
+    for tok in re.split(r"[/,\s()]+", rest):
+        for job, keys in JOB_KEYS:
+            if any(tok == k or (len(k) > 1 and tok.startswith(k)) for k in keys) and job not in found:
+                found.append(job)
+    return found
+
+
+def missing_roles(people):
+    """필수 직업군을 사람 1명당 1역할로 최대한 채우고, 못 채운 역할 이름 목록 반환."""
+    # 단순 증가 경로 매칭
+    match = {}  # person -> role
+    def aug(i, seen):
+        for p, js in enumerate(people):
+            if p in seen or not set(js) & set(REQUIRED[i][1]):
+                continue
+            seen.add(p)
+            if p not in match or aug(match[p], seen):
+                match[p] = i
+                return True
+        return False
+    for i in range(len(REQUIRED)):
+        aug(i, set())
+    filled = set(match.values())
+    return [REQUIRED[i][0] for i in range(len(REQUIRED)) if i not in filled]
+
+
+def find_poll(cfg, ch):
+    """채널 최근 글 중 봇이 올린 혼테일 투표(없으면 아무 혼테일 투표)를 찾음."""
+    msgs = api("GET", f"/channels/{ch}/messages?limit=50") or []
+    polls = [m for m in msgs if m.get("poll") and "혼테일" in m["poll"]["question"].get("text", "")]
+    return polls[0] if polls else None
+
+
+def poll_channel(cfg):
+    pc = cfg.get("poll", {})
+    if pc.get("channel_id"):
+        return pc["channel_id"]
+    key = pc.get("channel_name", "일정-신청")
+    chans = api("GET", f"/guilds/{cfg['guild_id']}/channels") or []
+    hit = [c for c in chans if c.get("type") == 0 and key in c.get("name", "")]
+    if len(hit) != 1:
+        raise RuntimeError(f"투표 채널 '{key}'을(를) {len(hit)}개 찾음. 설정의 poll.channel_id를 지정해 주세요.")
+    return hit[0]["id"]
+
+
+def suggest(cfg):
+    """최근 혼테일 투표를 집계해 출발 가능 시간대를 운영진 채널에 제안."""
+    import itertools
+    sc = cfg.get("suggest", {})
+    min_people = int(sc.get("min_people", 11))
+    max_missing = int(sc.get("max_missing_required", 2))
+    offset = int(sc.get("depart_offset_hours", 1))  # 22-24 시간대 -> 23시 출발
+    g = cfg["guild_id"]
+    ch = poll_channel(cfg)
+    m = find_poll(cfg, ch)
+    if not m:
+        raise RuntimeError("최근 혼테일 투표를 찾지 못함")
+    names = {}
+
+    def name_of(u):
+        if u["id"] not in names:
+            mem = api("GET", f"/guilds/{g}/members/{u['id']}") or {}
+            names[u["id"]] = mem.get("nick") or u.get("global_name") or u["username"]
+        return names[u["id"]]
+
+    slots = []  # (요일, 시작, 끝, [이름])
+    for a in m["poll"]["answers"]:
+        mt = SLOT_RE.search(a["poll_media"].get("text", ""))
+        if not mt:
+            continue
+        users, after = [], None
+        while True:
+            q = f"?limit=100" + (f"&after={after}" if after else "")
+            page = (api("GET", f"/channels/{ch}/polls/{m['id']}/answers/{a['answer_id']}{q}") or {}).get("users", [])
+            users += page
+            if len(page) < 100:
+                break
+            after = page[-1]["id"]
+        slots.append((mt.group(1), int(mt.group(2)), int(mt.group(3)), [name_of(u) for u in users if not u.get("bot")]))
+
+    days = ["금", "토", "일"]
+    info = {}
+    for d, a, b, ppl in slots:
+        miss = missing_roles([jobs_of(n) for n in ppl])
+        ok = len(ppl) >= min_people and len(miss) <= max_missing
+        info[(d, a)] = dict(day=d, start=a, end=b, people=ppl, miss=miss, ok=ok, depart=a + offset)
+
+    # 요일별로 가능한 시간대 중 하나 또는 쉼을 골라, 전날 입장 시각 이후 조건을 지키며
+    # (진행 요일 수, 필수 부족 적음, 인원 많음) 순으로 가장 좋은 조합을 고름
+    choices = [[None] + [v for v in info.values() if v["day"] == d and v["ok"]] for d in days]
+    best, best_key = (None, None, None), None
+    for combo in itertools.product(*choices):
+        prev, valid = None, True
+        for c in combo:
+            if c is None:
+                prev = None  # 하루 쉬면 쿨타임 제약 없음
+                continue
+            if prev is not None and c["depart"] < prev:
+                valid = False
+                break
+            prev = c["depart"]
+        if not valid:
+            continue
+        run = [c for c in combo if c]
+        key = (len(run), -sum(len(c["miss"]) for c in run), sum(len(c["people"]) for c in run))
+        if best_key is None or key > best_key:
+            best, best_key = combo, key
+
+    q = m["poll"]["question"]["text"]
+    lines = [f"🗳️ **주말 혼테일 출발 제안** ({q[q.find('(') + 1:q.find(')')] if '(' in q else ''})",
+             f"기준: {min_people}명 이상, 필수(숍3·뻥1·샤프1·갠유1) {max_missing}명까지 부족하면 구인 후 출발, "
+             f"전날 입장 시각 이후만 입장 가능", ""]
+    for d, c in zip(days, best):
+        if c:
+            need = f" · 구인 필요: {', '.join(c['miss'])}" if c["miss"] else " · 필수 충족"
+            lines.append(f"✅ **{d} {c['depart']}:00 출발** ({c['start']}-{c['end']} 투표 {len(c['people'])}명){need}")
+            lines.append("　" + ", ".join(n.split("/")[0].strip() for n in c["people"]))
+        else:
+            alts = [v for v in info.values() if v["day"] == d]
+            top = max(alts, key=lambda v: len(v["people"]), default=None)
+            why = ""
+            if top:
+                why = f" (최다 {top['start']}-{top['end']} {len(top['people'])}명"
+                why += f", 필수 부족 {', '.join(top['miss'])})" if top["miss"] else ")"
+                if any(v["ok"] for v in alts):
+                    why += " · 전날 입장 시각 때문에 제외"
+            lines.append(f"❌ {d} 출발 안 함{why}")
+    lines += ["", "시간대별: " + " / ".join(
+        f"{v['day']}{v['start']}-{v['end']} {len(v['people'])}명" + (f"(부족 {len(v['miss'])})" if v["miss"] else "")
+        for v in info.values() if v["people"])]
+    text = "\n".join(lines)
+    if DRY:  # 공개 저장소 로그에는 닉네임을 남기지 않음
+        print("\n".join(l for l in lines if not l.startswith("　")), flush=True)
+    else:
+        api("POST", f"/channels/{cfg['report_channel_id']}/messages",
+            {"content": text[:1900], "allowed_mentions": {"parse": []}})
+    log("suggest 완료")
+
+
 def main():
     from datetime import datetime, timezone
-    tasks = ("verify", "audit", "unpaid", "poll", "check", "auto")
+    tasks = ("verify", "audit", "unpaid", "poll", "suggest", "check", "auto")
     if len(sys.argv) < 2 or sys.argv[1] not in tasks:
-        sys.exit("사용법: python epilogue_bot.py verify|audit|unpaid|poll|auto [config.json]")
+        sys.exit("사용법: python epilogue_bot.py verify|audit|unpaid|poll|suggest|check|auto [config.json]")
     with open(sys.argv[2] if len(sys.argv) > 2 else "config.json", encoding="utf-8") as f:
         cfg = json.load(f)
     task = sys.argv[1]
@@ -408,6 +558,15 @@ def main():
         if run("poll", poll) and poll_due and not DRY:
             st = load_state()
             st["poll_last"] = today  # 같은 날 중복 게시 방지
+            save_state(st)
+    # 목요일 17:00 KST(= 08:00 UTC, 투표 마감) 이후 첫 실행 때 출발 시간대 제안 1회 게시
+    st = load_state()
+    sug_due = (task == "auto" and cfg.get("suggest", {}).get("enabled", True)
+               and now.weekday() == 3 and now.hour >= 8 and st.get("suggest_last") != today)
+    if task == "suggest" or sug_due:
+        if run("suggest", suggest) and sug_due and not DRY:
+            st = load_state()
+            st["suggest_last"] = today
             save_state(st)
     st = load_state()
     due = task == "auto" and now.weekday() == 0 and now.hour >= 12 and st.get("unpaid_last") != today
