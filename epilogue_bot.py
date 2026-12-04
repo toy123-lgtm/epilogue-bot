@@ -439,7 +439,8 @@ def suggest(cfg):
     sc = cfg.get("suggest", {})
     min_people = int(sc.get("min_people", 11))
     max_missing = int(sc.get("max_missing_required", 2))
-    offset = int(sc.get("depart_offset_hours", 1))  # 22-24 시간대 -> 23시 출발
+    offset = int(sc.get("depart_offset_hours", 1))
+    near_gap = int(sc.get("near_gap", 2))  # 카톡 등으로 따로 참여 의사를 밝히는 인원 감안  # 22-24 시간대 -> 23시 출발
     g = cfg["guild_id"]
     saved = load_state().get("poll_message")
     if saved:  # 봇이 올린 투표는 ID로 바로 읽음 (메시지 내용 인텐트 없이도 가능)
@@ -478,12 +479,16 @@ def suggest(cfg):
     info = {}
     for d, a, b, ppl in slots:
         miss = missing_roles([jobs_of(n) for n in ppl])
-        ok = len(ppl) >= min_people and len(miss) <= max_missing
-        info[(d, a)] = dict(day=d, start=a, end=b, people=ppl, miss=miss, ok=ok, depart=a + offset)
+        short = max(min_people - len(ppl), 0)
+        ok = short == 0 and len(miss) <= max_missing
+        # 1~2명만 더 확인되면 출발 가능한 시간대 (추가 인원이 필수 직업을 채울 수도 있음)
+        near = not ok and 0 < short <= near_gap and len(miss) <= max_missing + short
+        info[(d, a)] = dict(day=d, start=a, end=b, people=ppl, miss=miss, ok=ok, near=near,
+                            short=short, depart=a + offset)
 
     # 요일별로 가능한 시간대 중 하나 또는 쉼을 골라, 전날 입장 시각 이후 조건을 지키며
     # (진행 요일 수, 필수 부족 적음, 인원 많음) 순으로 가장 좋은 조합을 고름
-    choices = [[None] + [v for v in info.values() if v["day"] == d and v["ok"]] for d in days]
+    choices = [[None] + [v for v in info.values() if v["day"] == d and (v["ok"] or v["near"])] for d in days]
     best, best_key = (None, None, None), None
     for combo in itertools.product(*choices):
         prev, valid = None, True
@@ -498,16 +503,21 @@ def suggest(cfg):
         if not valid:
             continue
         run = [c for c in combo if c]
-        key = (len(run), -sum(len(c["miss"]) for c in run), sum(len(c["people"]) for c in run))
+        key = (sum(c["ok"] for c in run), len(run), -sum(len(c["miss"]) for c in run), sum(len(c["people"]) for c in run))
         if best_key is None or key > best_key:
             best, best_key = combo, key
 
     q = m["poll"]["question"]["text"]
     lines = [f"🗳️ **주말 혼테일 출발 제안** ({q[q.find('(') + 1:q.find(')')] if '(' in q else ''})",
              f"기준: {min_people}명 이상, 필수(숍3·뻥1·샤프1·갠유1) {max_missing}명까지 부족하면 구인 후 출발, "
-             f"전날 입장 시각 이후만 입장 가능", ""]
+             f"전날 입장 시각 이후만 입장 가능, {near_gap}명 이내로 모자라면 ⚠️ 후보", ""]
     for d, c in zip(days, best):
-        if c:
+        if c and c["near"]:
+            need = f" · 필수 확인 필요: {', '.join(c['miss'])}" if c["miss"] else ""
+            lines.append(f"⚠️ **{d} {c['depart']}:00 출발 후보** ({c['start']}-{c['end']} 투표 {len(c['people'])}명) · "
+                         f"{c['short']}명 더 확인되면 출발 가능{need}")
+            lines.append("　" + ", ".join(n.split("/")[0].strip() for n in c["people"]))
+        elif c:
             need = f" · 구인 필요: {', '.join(c['miss'])}" if c["miss"] else " · 필수 충족"
             lines.append(f"✅ **{d} {c['depart']}:00 출발** ({c['start']}-{c['end']} 투표 {len(c['people'])}명){need}")
             lines.append("　" + ", ".join(n.split("/")[0].strip() for n in c["people"]))
@@ -518,7 +528,7 @@ def suggest(cfg):
             if top:
                 why = f" (최다 {top['start']}-{top['end']} {len(top['people'])}명"
                 why += f", 필수 부족 {', '.join(top['miss'])})" if top["miss"] else ")"
-                if any(v["ok"] for v in alts):
+                if any(v["ok"] or v["near"] for v in alts):
                     why += " · 전날 입장 시각 때문에 제외"
             lines.append(f"❌ {d} 출발 안 함{why}")
     lines += ["", "시간대별: " + " / ".join(

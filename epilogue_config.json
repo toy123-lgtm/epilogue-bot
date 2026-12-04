@@ -63,6 +63,7 @@
     "enabled": true,
     "min_people": 11,
     "max_missing_required": 2,
-    "depart_offset_hours": 1
+    "depart_offset_hours": 1,
+    "near_gap": 2
   }
 }
