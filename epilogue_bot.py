@@ -781,9 +781,50 @@ def posted_recently(cfg, kind, hours=20):
     return False
 
 
+def selftest(cfg):
+    """시크릿 연결 시험. 출석 시트는 이미 있는 회차 날짜로 보내 'exists'만 확인(시트 변경 없음),
+    고장 알림 웹훅은 시험 메시지 1개 전송. 주소는 출력하지 않음."""
+    ok = True
+    url = os.environ.get("SHEET_WEBHOOK", "").strip()
+    label = cfg.get("attendance", {}).get("test_label", "11/21(토)")
+    if not url:
+        print("❌ 출석 시트: EPILOGUE_SHEET_WEBHOOK 시크릿 없음"); ok = False
+    elif "script.google.com" not in url or "key=" not in url:
+        print("❌ 출석 시트: 주소 형식이 Apps Script 웹 앱(script.google.com …?key=…)이 아님"); ok = False
+    else:
+        try:
+            req = urllib.request.Request(url, data=json.dumps({"label": label, "names": []}).encode(),
+                                         headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req, timeout=60) as r:
+                res = json.loads(r.read() or b"{}")
+        except Exception as e:
+            res = {"status": "error", "error": type(e).__name__}
+        if res.get("status") == "exists":
+            print(f"✅ 출석 시트: 연결·키 정상 ({label} = {res.get('round')}회차 확인, 시트 변경 없음)")
+        else:
+            print(f"❌ 출석 시트: {res.get('status')} {str(res.get('error', ''))[:100]}"); ok = False
+    hook = os.environ.get("ALERT_WEBHOOK", "").strip()
+    if not hook:
+        print("❌ 고장 알림: EPILOGUE_ALERT_WEBHOOK 시크릿 없음"); ok = False
+    elif "discord.com/api/webhooks/" not in hook and "discordapp.com/api/webhooks/" not in hook:
+        print("❌ 고장 알림: 주소 형식이 디스코드 웹훅이 아님"); ok = False
+    else:
+        try:
+            req = urllib.request.Request(hook, data=json.dumps({
+                "content": "🧪 에필로그 봇 고장 알림 연결 시험입니다. 봇이 멈추면 이 채널로 알림이 와요.",
+                "allowed_mentions": {"parse": []}}).encode(),
+                headers={"Content-Type": "application/json", "User-Agent": "epilogue-ops"}, method="POST")
+            urllib.request.urlopen(req, timeout=30).close()
+            print("✅ 고장 알림: 시험 메시지 전송 성공")
+        except Exception as e:
+            print(f"❌ 고장 알림: 전송 실패 ({type(e).__name__})"); ok = False
+    if not ok:
+        raise SystemExit(1)
+
+
 def main():
     from datetime import datetime, timezone
-    tasks = ("verify", "audit", "unpaid", "poll", "suggest", "remind", "check", "auto")
+    tasks = ("verify", "audit", "unpaid", "poll", "suggest", "remind", "check", "selftest", "auto")
     if len(sys.argv) < 2 or sys.argv[1] not in tasks:
         sys.exit("사용법: python epilogue_bot.py verify|audit|unpaid|poll|suggest|remind|check|auto [config.json]")
     with open(sys.argv[2] if len(sys.argv) > 2 else "config.json", encoding="utf-8") as f:
@@ -811,6 +852,9 @@ def main():
 
     if task == "check":
         check(cfg)
+        return
+    if task == "selftest":
+        selftest(cfg)
         return
     if task in ("verify", "auto"):
         run("verify", verify)
