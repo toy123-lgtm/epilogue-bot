@@ -69,5 +69,14 @@
   "remind": {
     "enabled": true,
     "hours_before": 3
+  },
+  "attendance": {
+    "enabled": true,
+    "after_hours": 1,
+    "guild_role_id": "1506563792421523546",
+    "aliases": {
+      "예지건": "예지쌤",
+      "인절떡": "실떡"
+    }
   }
 }

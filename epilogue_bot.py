@@ -13,6 +13,7 @@
            월요일 21:00(KST) 이후 첫 실행 때 unpaid도 실행(각각 하루 1회)
 환경변수:
   DISCORD_TOKEN  봇 토큰 (GitHub Secrets에 저장)
+  SHEET_WEBHOOK  (선택) 출석 시트 Apps Script 웹 앱 주소(?key=… 포함). 있으면 출발 1시간 뒤 출석 자동 체크
   ALERT_WEBHOOK  (선택) 운영진 채널 웹훅 주소. 토큰 오류 등으로 봇이 멈추면 여기로 알림
   DRY_RUN        기본 true. 'false'일 때만 실제로 역할 지급/메시지 게시/기록 저장
 """
@@ -585,6 +586,107 @@ def save_remind_plan(cfg, best, msg_id):
     log(f"출발 리마인드 예약 {len(items)}건: " + ", ".join(f"{x['date']} {x['depart']}시" for x in items))
 
 
+def staff_cancelled(cfg, plan):
+    """운영진이 출발 제안 글에 ❌ 반응을 달았는지 (그 주 리마인드·출석 반영 취소 신호)."""
+    if plan.get("cancelled"):
+        return True
+    if plan.get("suggest_msg") and staff_x(cfg, plan["channel_id"], plan["suggest_msg"]):
+        plan["cancelled"] = True
+        return True
+    return False
+
+
+def staff_x(cfg, ch, msg_id):
+    """메시지에 운영진 역할을 가진 사람이 ❌ 반응을 달았는지."""
+    staff = set(cfg["staff_role_ids"])
+    users = api("GET", f"/channels/{ch}/messages/{msg_id}/reactions/{urllib.parse.quote('❌')}?limit=100") or []
+    for u in users:
+        mem = None if u.get("bot") else api("GET", f"/guilds/{cfg['guild_id']}/members/{u['id']}")
+        if mem and staff & set(mem["roles"]):
+            return True
+    return False
+
+
+def attendance(cfg):
+    """출발 후(기본 1시간) 그 시간대 투표자 중 길드원을 출석 시트에 새 회차로 체크.
+    시트 쓰기는 시트에 붙인 Apps Script 웹 앱(SHEET_WEBHOOK)이 함. 손님·용병(길드원 역할 없음)은 제외."""
+    from datetime import datetime, timedelta, timezone
+    ac = cfg.get("attendance", {})
+    url = os.environ.get("SHEET_WEBHOOK", "").strip()
+    if not ac.get("enabled", True) or not url:
+        return
+    st = load_state()
+    plan = st.get("remind") or {}
+    kst_tz = timezone(timedelta(hours=9))
+    now = datetime.now(kst_tz)
+    after = float(ac.get("after_hours", 1))
+    todo = []
+    for x in plan.get("items", []):
+        if x.get("att"):
+            continue
+        y, mo, d = map(int, x["date"].split("-"))
+        depart = datetime(y, mo, d, tzinfo=kst_tz) + timedelta(hours=x["depart"])
+        if now >= depart + timedelta(hours=after):
+            todo.append(x)
+    if not todo:
+        return
+    if staff_cancelled(cfg, plan):
+        log("운영진이 출발 제안에 ❌ → 출석 시트 반영 안 함")
+        for x in plan["items"]:
+            x["att"] = True
+        save_state(st)
+        return
+    guild_role = ac.get("guild_role_id") or cfg.get("poll", {}).get("mention_role_id")
+    alias = ac.get("aliases", {})
+    for x in todo:
+        if x.get("remind_msg") and staff_x(cfg, x["remind_ch"], x["remind_msg"]):
+            log(f"{x['date']}: 운영진이 출발 알림에 ❌ → 그날 출석 반영 안 함")
+            x["att"] = True
+            save_state(st)
+            continue
+        names, guests = [], 0
+        for uid in x["ids"]:
+            mem = api("GET", f"/guilds/{cfg['guild_id']}/members/{uid}")
+            if not mem:
+                continue
+            if guild_role and guild_role not in mem["roles"]:
+                guests += 1
+                continue
+            raw = mem.get("nick") or mem["user"].get("global_name") or mem["user"]["username"]
+            nick = raw.split("/")[0].strip()
+            names.append(alias.get(nick, nick))
+        y, mo, d = map(int, x["date"].split("-"))
+        label = f"{mo:02d}/{d:02d}({x['day']})"
+        log(f"출석 시트 반영 {label}: 길드원 {len(names)}명, 제외 {guests}명")
+        if DRY:
+            x["att"] = True
+            continue
+        req = urllib.request.Request(url, data=json.dumps({"label": label, "names": names}).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                res = json.loads(r.read() or b"{}")
+        except Exception as e:  # 시트 주소에는 비밀 키가 있어 오류 문구에 남기지 않음
+            raise RuntimeError(f"출석 시트 연결 실패 ({type(e).__name__})")
+        status = res.get("status")
+        if status == "ok":
+            miss = res.get("unmatched", [])
+            text = (f"📒 **출석 시트 반영** {label} {x['depart']}시 출발 → {res.get('round')}회차, "
+                    f"{len(res.get('matched', []))}명 체크")
+            if guests:
+                text += f" (손님·용병 {guests}명 제외)"
+            if miss:
+                text += f"\n⚠️ 시트에 없는 이름: {', '.join(miss)} → 시트에 추가하고 체크해 주세요"
+            text += "\n실제로 안 온 사람은 시트에서 체크를 풀어 주세요."
+        elif status == "exists":
+            text = f"📒 출석 시트에 {label} 회차가 이미 있어 그대로 두었어요."
+        else:
+            raise RuntimeError(f"출석 시트 반영 실패: {str(res.get('error', res))[:200]}")
+        notify(cfg, text)
+        x["att"] = True
+        save_state(st)
+
+
 def remind(cfg):
     """출발 N시간 전(기본 3) 해당 시간대 투표자를 일정-신청 채널에서 멘션.
     운영진이 출발 제안 글에 ❌ 반응을 달면 그 주 리마인드는 모두 취소."""
@@ -608,18 +710,12 @@ def remind(cfg):
             x["done"], changed = True, True
         elif now >= depart - timedelta(hours=before):
             due.append(x)
-    if due and plan.get("suggest_msg"):
-        staff = set(cfg["staff_role_ids"])
-        users = api("GET", f"/channels/{plan['channel_id']}/messages/{plan['suggest_msg']}"
-                           f"/reactions/{urllib.parse.quote('❌')}?limit=100") or []
-        for u in users:
-            mem = None if u.get("bot") else api("GET", f"/guilds/{cfg['guild_id']}/members/{u['id']}")
-            if mem and staff & set(mem["roles"]):
-                log("운영진이 출발 제안에 ❌ → 이번 주 출발 리마인드 취소")
-                for x in plan["items"]:
-                    x["done"] = True
-                save_state(st)
-                return
+    if due and staff_cancelled(cfg, plan):
+        log("운영진이 출발 제안에 ❌ → 이번 주 출발 리마인드 취소")
+        for x in plan["items"]:
+            x["done"] = True
+        save_state(st)
+        return
     if due:
         ch = rc.get("channel_id") or poll_channel(cfg)
         for x in due:
@@ -630,8 +726,10 @@ def remind(cfg):
                       "못 오시면 지금 바로 운영진에게 DM 주세요.")
             log(f"출발 리마인드 -> 채널 {ch}: {x['date']} {x['depart']}시, {len(ids)}명")
             if not DRY:
-                api("POST", f"/channels/{ch}/messages",
-                    {"content": text[:1990], "allowed_mentions": {"parse": [], "users": ids}})
+                sent = api("POST", f"/channels/{ch}/messages",
+                           {"content": text[:1990], "allowed_mentions": {"parse": [], "users": ids}}) or {}
+                if sent.get("id"):  # 그날만 출발 안 했으면 운영진이 이 알림에 ❌ → 출석 반영 안 함
+                    x["remind_msg"], x["remind_ch"] = sent["id"], ch
             x["done"], changed = True, True
     if changed:
         save_state(st)
@@ -683,9 +781,50 @@ def posted_recently(cfg, kind, hours=20):
     return False
 
 
+def selftest(cfg):
+    """시크릿 연결 시험. 출석 시트는 이미 있는 회차 날짜로 보내 'exists'만 확인(시트 변경 없음),
+    고장 알림 웹훅은 시험 메시지 1개 전송. 주소는 출력하지 않음."""
+    ok = True
+    url = os.environ.get("SHEET_WEBHOOK", "").strip()
+    label = cfg.get("attendance", {}).get("test_label", "11/21(토)")
+    if not url:
+        print("❌ 출석 시트: EPILOGUE_SHEET_WEBHOOK 시크릿 없음"); ok = False
+    elif "script.google.com" not in url or "key=" not in url:
+        print("❌ 출석 시트: 주소 형식이 Apps Script 웹 앱(script.google.com …?key=…)이 아님"); ok = False
+    else:
+        try:
+            req = urllib.request.Request(url, data=json.dumps({"label": label, "names": []}).encode(),
+                                         headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req, timeout=60) as r:
+                res = json.loads(r.read() or b"{}")
+        except Exception as e:
+            res = {"status": "error", "error": type(e).__name__}
+        if res.get("status") == "exists":
+            print(f"✅ 출석 시트: 연결·키 정상 ({label} = {res.get('round')}회차 확인, 시트 변경 없음)")
+        else:
+            print(f"❌ 출석 시트: {res.get('status')} {str(res.get('error', ''))[:100]}"); ok = False
+    hook = os.environ.get("ALERT_WEBHOOK", "").strip()
+    if not hook:
+        print("❌ 고장 알림: EPILOGUE_ALERT_WEBHOOK 시크릿 없음"); ok = False
+    elif "discord.com/api/webhooks/" not in hook and "discordapp.com/api/webhooks/" not in hook:
+        print("❌ 고장 알림: 주소 형식이 디스코드 웹훅이 아님"); ok = False
+    else:
+        try:
+            req = urllib.request.Request(hook, data=json.dumps({
+                "content": "🧪 에필로그 봇 고장 알림 연결 시험입니다. 봇이 멈추면 이 채널로 알림이 와요.",
+                "allowed_mentions": {"parse": []}}).encode(),
+                headers={"Content-Type": "application/json", "User-Agent": "epilogue-ops"}, method="POST")
+            urllib.request.urlopen(req, timeout=30).close()
+            print("✅ 고장 알림: 시험 메시지 전송 성공")
+        except Exception as e:
+            print(f"❌ 고장 알림: 전송 실패 ({type(e).__name__})"); ok = False
+    if not ok:
+        raise SystemExit(1)
+
+
 def main():
     from datetime import datetime, timezone
-    tasks = ("verify", "audit", "unpaid", "poll", "suggest", "remind", "check", "auto")
+    tasks = ("verify", "audit", "unpaid", "poll", "suggest", "remind", "check", "selftest", "auto")
     if len(sys.argv) < 2 or sys.argv[1] not in tasks:
         sys.exit("사용법: python epilogue_bot.py verify|audit|unpaid|poll|suggest|remind|check|auto [config.json]")
     with open(sys.argv[2] if len(sys.argv) > 2 else "config.json", encoding="utf-8") as f:
@@ -713,6 +852,9 @@ def main():
 
     if task == "check":
         check(cfg)
+        return
+    if task == "selftest":
+        selftest(cfg)
         return
     if task in ("verify", "auto"):
         run("verify", verify)
@@ -762,6 +904,7 @@ def main():
             save_state(st)
     if task in ("remind", "auto"):
         run("remind", remind)
+        run("attendance", attendance)
     if not errors and not DRY and load_state().get("alerts"):  # 장애 알림 후 정상화되면 한 번 알림
         st = load_state()
         st.pop("alerts", None)

@@ -8,9 +8,9 @@ on:
         type: boolean
         default: false
       task:
-        description: "실행할 작업 (auto = 평소 동작, check = 투표 채널 권한 점검, suggest = 출발 시간대 제안, remind = 출발 리마인드만)"
+        description: "실행할 작업 (auto = 평소 동작, check = 투표 채널 권한 점검, suggest = 출발 시간대 제안, remind = 출발 리마인드만, selftest = 시트·고장 알림 연결 시험)"
         type: choice
-        options: [auto, check, suggest, remind]
+        options: [auto, check, suggest, remind, selftest]
         default: auto
   schedule:
     - cron: "17 * * * *"   # 백업용: 외부 스케줄러(cron-job.org)가 멈춰도 매시간 실행
@@ -39,6 +39,7 @@ jobs:
         env:
           DISCORD_TOKEN: ${{ secrets.EPILOGUE_DISCORD_TOKEN }}
           ALERT_WEBHOOK: ${{ secrets.EPILOGUE_ALERT_WEBHOOK }}
+          SHEET_WEBHOOK: ${{ secrets.EPILOGUE_SHEET_WEBHOOK }}
           DRY_RUN: ${{ vars.EPILOGUE_MODE == 'live' && !inputs.dry_run && 'false' || 'true' }}
         run: python epilogue_bot.py ${{ inputs.task || 'auto' }} epilogue_config.json
 
