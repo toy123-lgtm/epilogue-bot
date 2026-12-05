@@ -612,7 +612,7 @@ def attendance(cfg):
     시트 쓰기는 시트에 붙인 Apps Script 웹 앱(SHEET_WEBHOOK)이 함. 손님·용병(길드원 역할 없음)은 제외."""
     from datetime import datetime, timedelta, timezone
     ac = cfg.get("attendance", {})
-    url = os.environ.get("SHEET_WEBHOOK", "").strip()
+    url = env_url("SHEET_WEBHOOK")
     if not ac.get("enabled", True) or not url:
         return
     st = load_state()
@@ -735,9 +735,14 @@ def remind(cfg):
         save_state(st)
 
 
+def env_url(name):
+    """시크릿에 붙여 넣은 주소에서 공백·줄바꿈·따옴표를 모두 제거 (주소에는 원래 공백이 없음)."""
+    return "".join(os.environ.get(name, "").split()).strip("\"'")
+
+
 def alert(key, text, every_hours=6):
     """봇 토큰과 무관한 웹훅으로 운영진 채널에 장애 알림 (같은 종류는 6시간에 1번)."""
-    url = os.environ.get("ALERT_WEBHOOK", "").strip()
+    url = env_url("ALERT_WEBHOOK")
     if not url:
         return
     st = load_state()
@@ -785,12 +790,14 @@ def selftest(cfg):
     """시크릿 연결 시험. 출석 시트는 이미 있는 회차 날짜로 보내 'exists'만 확인(시트 변경 없음),
     고장 알림 웹훅은 시험 메시지 1개 전송. 주소는 출력하지 않음."""
     ok = True
-    url = os.environ.get("SHEET_WEBHOOK", "").strip()
+    url = env_url("SHEET_WEBHOOK")
     label = cfg.get("attendance", {}).get("test_label", "11/21(토)")
     if not url:
         print("❌ 출석 시트: EPILOGUE_SHEET_WEBHOOK 시크릿 없음"); ok = False
     elif "script.google.com" not in url or "key=" not in url:
-        print("❌ 출석 시트: 주소 형식이 Apps Script 웹 앱(script.google.com …?key=…)이 아님"); ok = False
+        p = urllib.parse.urlsplit(url)
+        print("❌ 출석 시트: 주소 형식이 Apps Script 웹 앱(script.google.com/…/exec?key=…)이 아님 "
+              f"[호스트 {p.hostname}, /exec로 끝남 {p.path.endswith('/exec')}, key 있음 {'key=' in p.query}]"); ok = False
     else:
         try:
             req = urllib.request.Request(url, data=json.dumps({"label": label, "names": []}).encode(),
@@ -803,7 +810,7 @@ def selftest(cfg):
             print(f"✅ 출석 시트: 연결·키 정상 ({label} = {res.get('round')}회차 확인, 시트 변경 없음)")
         else:
             print(f"❌ 출석 시트: {res.get('status')} {str(res.get('error', ''))[:100]}"); ok = False
-    hook = os.environ.get("ALERT_WEBHOOK", "").strip()
+    hook = env_url("ALERT_WEBHOOK")
     if not hook:
         print("❌ 고장 알림: EPILOGUE_ALERT_WEBHOOK 시크릿 없음"); ok = False
     elif "discord.com/api/webhooks/" not in hook and "discordapp.com/api/webhooks/" not in hook:
