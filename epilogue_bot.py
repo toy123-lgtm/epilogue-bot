@@ -8,10 +8,12 @@
   poll   = 일정-신청 채널에 이번 주말(금/토/일) 혼테일 참여 가능 시간 투표 게시
   suggest= 최근 투표를 집계해 출발 가능 시간대를 운영진 채널에 제안 (목 17:00 KST 자동)
   check  = 투표 채널 권한 점검 (읽기만 함)
+  remind = 목요일 제안의 출발 시간대 3시간 전, 그 시간대 투표자에게 일정-신청 채널에서 알림 (auto에 포함)
   auto   = verify + audit 실행, 월요일 17:00(KST) 이후 첫 실행 때 poll,
            월요일 21:00(KST) 이후 첫 실행 때 unpaid도 실행(각각 하루 1회)
 환경변수:
   DISCORD_TOKEN  봇 토큰 (GitHub Secrets에 저장)
+  ALERT_WEBHOOK  (선택) 운영진 채널 웹훅 주소. 토큰 오류 등으로 봇이 멈추면 여기로 알림
   DRY_RUN        기본 true. 'false'일 때만 실제로 역할 지급/메시지 게시/기록 저장
 """
 import json
@@ -478,7 +480,7 @@ def suggest(cfg):
             names[u["id"]] = mem.get("nick") or u.get("global_name") or u["username"]
         return names[u["id"]]
 
-    slots = []  # (요일, 시작, 끝, [이름])
+    slots = []  # (요일, 시작, 끝, [이름], [사용자 ID])
     for a in m["poll"]["answers"]:
         mt = SLOT_RE.search(a["poll_media"].get("text", ""))
         if not mt:
@@ -491,17 +493,19 @@ def suggest(cfg):
             if len(page) < 100:
                 break
             after = page[-1]["id"]
-        slots.append((mt.group(1), int(mt.group(2)), int(mt.group(3)), [name_of(u) for u in users if not u.get("bot")]))
+        humans = [u for u in users if not u.get("bot")]
+        slots.append((mt.group(1), int(mt.group(2)), int(mt.group(3)),
+                      [name_of(u) for u in humans], [u["id"] for u in humans]))
 
     days = ["금", "토", "일"]
     info = {}
-    for d, a, b, ppl in slots:
+    for d, a, b, ppl, ids in slots:
         miss = missing_roles([jobs_of(n) for n in ppl])
         short = max(min_people - len(ppl), 0)
         ok = short == 0 and len(miss) <= max_missing
         # 1~2명만 더 확인되면 출발 가능한 시간대 (추가 인원이 필수 직업을 채울 수도 있음)
         near = not ok and 0 < short <= near_gap and len(miss) <= max_missing + short
-        info[(d, a)] = dict(day=d, start=a, end=b, people=ppl, miss=miss, ok=ok, near=near,
+        info[(d, a)] = dict(day=d, start=a, end=b, people=ppl, ids=ids, miss=miss, ok=ok, near=near,
                             short=short, depart=a + offset)
 
     # 요일별로 가능한 시간대 중 하나 또는 쉼을 골라, 전날 입장 시각 이후 조건을 지키며
@@ -556,9 +560,105 @@ def suggest(cfg):
     if DRY:  # 공개 저장소 로그에는 닉네임을 남기지 않음
         print("\n".join(l for l in lines if not l.startswith("　")), flush=True)
     else:
-        api("POST", f"/channels/{cfg['report_channel_id']}/messages",
-            {"content": text[:1900], "allowed_mentions": {"parse": []}})
+        posted = api("POST", f"/channels/{cfg['report_channel_id']}/messages",
+                     {"content": text[:1900], "allowed_mentions": {"parse": []}}) or {}
+        save_remind_plan(cfg, best, posted.get("id"))
     log("suggest 완료")
+
+
+def save_remind_plan(cfg, best, msg_id):
+    """출발 제안(✅·⚠️)을 state에 저장해 두고, remind가 출발 3시간 전에 투표자에게 알림."""
+    from datetime import datetime, timedelta, timezone
+    kst = datetime.now(timezone(timedelta(hours=9)))
+    fri = kst.date() + timedelta(days=(4 - kst.weekday()) % 7)
+    items = []
+    for i, c in enumerate(best):
+        if c and c["ids"]:
+            items.append({"date": str(fri + timedelta(days=i)), "day": c["day"], "depart": c["depart"],
+                          "ids": c["ids"], "done": False})
+    st = load_state()
+    sent = {(x["date"], x["depart"]) for x in (st.get("remind") or {}).get("items", []) if x.get("done")}
+    for x in items:  # 같은 주에 제안을 다시 돌려도 이미 보낸 알림은 반복하지 않음
+        x["done"] = (x["date"], x["depart"]) in sent
+    st["remind"] = {"suggest_msg": msg_id, "channel_id": cfg["report_channel_id"], "items": items}
+    save_state(st)
+    log(f"출발 리마인드 예약 {len(items)}건: " + ", ".join(f"{x['date']} {x['depart']}시" for x in items))
+
+
+def remind(cfg):
+    """출발 N시간 전(기본 3) 해당 시간대 투표자를 일정-신청 채널에서 멘션.
+    운영진이 출발 제안 글에 ❌ 반응을 달면 그 주 리마인드는 모두 취소."""
+    from datetime import datetime, timedelta, timezone
+    rc = cfg.get("remind", {})
+    if not rc.get("enabled", True):
+        return
+    st = load_state()
+    plan = st.get("remind")
+    todo = [x for x in (plan or {}).get("items", []) if not x.get("done")]
+    if not todo:
+        return
+    kst_tz = timezone(timedelta(hours=9))
+    now = datetime.now(kst_tz)
+    before = float(rc.get("hours_before", 3))
+    due, changed = [], False
+    for x in todo:
+        y, mo, d = map(int, x["date"].split("-"))
+        depart = datetime(y, mo, d, tzinfo=kst_tz) + timedelta(hours=x["depart"])
+        if now >= depart:  # 이미 출발 시각이 지났으면 조용히 넘김
+            x["done"], changed = True, True
+        elif now >= depart - timedelta(hours=before):
+            due.append(x)
+    if due and plan.get("suggest_msg"):
+        staff = set(cfg["staff_role_ids"])
+        users = api("GET", f"/channels/{plan['channel_id']}/messages/{plan['suggest_msg']}"
+                           f"/reactions/{urllib.parse.quote('❌')}?limit=100") or []
+        for u in users:
+            mem = None if u.get("bot") else api("GET", f"/guilds/{cfg['guild_id']}/members/{u['id']}")
+            if mem and staff & set(mem["roles"]):
+                log("운영진이 출발 제안에 ❌ → 이번 주 출발 리마인드 취소")
+                for x in plan["items"]:
+                    x["done"] = True
+                save_state(st)
+                return
+    if due:
+        ch = rc.get("channel_id") or poll_channel(cfg)
+        for x in due:
+            ids = x["ids"][:90]
+            text = (f"⏰ **오늘({x['day']}) {x['depart']}:00 혼테일 출발 예정** · 출발 {before:g}시간 전 알림\n"
+                    + " ".join(f"<@{i}>" for i in ids)
+                    + "\n집결 시간과 채널은 출발 안내 채널 공지를 확인해 주세요. "
+                      "못 오시면 지금 바로 운영진에게 DM 주세요.")
+            log(f"출발 리마인드 -> 채널 {ch}: {x['date']} {x['depart']}시, {len(ids)}명")
+            if not DRY:
+                api("POST", f"/channels/{ch}/messages",
+                    {"content": text[:1990], "allowed_mentions": {"parse": [], "users": ids}})
+            x["done"], changed = True, True
+    if changed:
+        save_state(st)
+
+
+def alert(key, text, every_hours=6):
+    """봇 토큰과 무관한 웹훅으로 운영진 채널에 장애 알림 (같은 종류는 6시간에 1번)."""
+    url = os.environ.get("ALERT_WEBHOOK", "").strip()
+    if not url:
+        return
+    st = load_state()
+    alerts = st.setdefault("alerts", {})
+    if time.time() - alerts.get(key, 0) < every_hours * 3600:
+        return
+    log(f"웹훅 장애 알림({key})")
+    if DRY:
+        return
+    try:
+        req = urllib.request.Request(url, data=json.dumps({
+            "content": text[:1900], "allowed_mentions": {"parse": []}}).encode(),
+            headers={"Content-Type": "application/json", "User-Agent": "epilogue-ops"}, method="POST")
+        urllib.request.urlopen(req, timeout=30).close()
+    except Exception as e:  # 웹훅 주소는 로그에 남기지 않음
+        print(f"웹훅 알림 실패: {type(e).__name__}", flush=True)
+        return
+    alerts[key] = time.time()
+    save_state(st)
 
 
 def posted_recently(cfg, kind, hours=20):
@@ -585,9 +685,9 @@ def posted_recently(cfg, kind, hours=20):
 
 def main():
     from datetime import datetime, timezone
-    tasks = ("verify", "audit", "unpaid", "poll", "suggest", "check", "auto")
+    tasks = ("verify", "audit", "unpaid", "poll", "suggest", "remind", "check", "auto")
     if len(sys.argv) < 2 or sys.argv[1] not in tasks:
-        sys.exit("사용법: python epilogue_bot.py verify|audit|unpaid|poll|suggest|check|auto [config.json]")
+        sys.exit("사용법: python epilogue_bot.py verify|audit|unpaid|poll|suggest|remind|check|auto [config.json]")
     with open(sys.argv[2] if len(sys.argv) > 2 else "config.json", encoding="utf-8") as f:
         cfg = json.load(f)
     task = sys.argv[1]
@@ -599,8 +699,11 @@ def main():
             return True
         except TokenError as e:  # 토큰 문제면 다른 작업도 다 실패하고 로그 채널 전송도 불가
             print(f"::error title=에필로그 봇 토큰 오류::{e}", flush=True)
+            alert("token", "🚨 **에필로그 봇 멈춤: 봇 토큰 오류**\n가입 인증·투표·알림이 모두 중지됐어요. "
+                           "토큰을 재발행했다면 GitHub 저장소 시크릿 EPILOGUE_DISCORD_TOKEN을 새 토큰으로 바꿔 주세요.")
             sys.exit(1)
         except Exception as e:  # 한 작업이 실패해도 다음 작업은 계속, 오류는 로그 채널에 남김
+            e.notified = True
             errors.append(e)
             try:
                 notify(cfg, f"⚠️ **에필로그 봇 오류** ({name}): {str(e)[:500]}")
@@ -657,9 +760,26 @@ def main():
             st = load_state()
             st["unpaid_last"] = today  # 같은 날 중복 게시 방지 (5분 간격 실행 대비)
             save_state(st)
+    if task in ("remind", "auto"):
+        run("remind", remind)
+    if not errors and not DRY and load_state().get("alerts"):  # 장애 알림 후 정상화되면 한 번 알림
+        st = load_state()
+        st.pop("alerts", None)
+        save_state(st)
+        try:
+            notify(cfg, "✅ **에필로그 봇 정상화**: 다시 정상 동작합니다.")
+        except Exception:
+            pass
     if errors:
         raise errors[0]
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (SystemExit, KeyboardInterrupt):
+        raise
+    except Exception as e:  # 설정 파일 오류 등 작업 밖에서 난 예외 (작업 오류는 이미 로그 채널에 기록됨)
+        if not getattr(e, "notified", False):
+            alert("crash", f"🚨 **에필로그 봇 실행 오류**: {type(e).__name__}: {str(e)[:300]}")
+        raise
