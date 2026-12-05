@@ -29,9 +29,24 @@ DRY = os.environ.get("DRY_RUN", "true").strip().lower() != "false"
 STATE_PATH = os.environ.get("EPILOGUE_STATE", "epilogue_state.json")
 
 
+class TokenError(RuntimeError):
+    """봇 토큰이 없거나 디스코드가 거부함(401). 다른 작업도 모두 실패하므로 즉시 중단."""
+
+
+def bot_token():
+    """시크릿에 붙여 넣을 때 흔히 섞이는 공백·따옴표·'Bot ' 접두어를 제거."""
+    t = os.environ.get("DISCORD_TOKEN", "").strip().strip("\"'").strip()
+    if t[:4].lower() == "bot ":
+        t = t[4:].strip()
+    if not t:
+        raise TokenError("DISCORD_TOKEN이 비어 있음: 저장소 Settings → Secrets and variables → Actions → "
+                         "Repository secrets의 EPILOGUE_DISCORD_TOKEN을 확인해 주세요.")
+    return t
+
+
 def api(method, path, body=None, reason=None):
     headers = {
-        "Authorization": "Bot " + os.environ["DISCORD_TOKEN"],
+        "Authorization": "Bot " + bot_token(),
         "User-Agent": "DiscordBot (epilogue-ops, 1.0)",
     }
     data = None
@@ -55,6 +70,9 @@ def api(method, path, body=None, reason=None):
                 continue
             if e.code == 404:
                 return None
+            if e.code == 401:
+                raise TokenError(f"{method} {path} -> 401: 봇 토큰이 거부됨. 토큰을 재발행했다면 "
+                                 "시크릿 EPILOGUE_DISCORD_TOKEN에 새 토큰만(앞뒤 공백·'Bot ' 없이) 넣어 주세요.")
             if e.code >= 500:  # 디스코드 서버 일시 오류는 재시도
                 last_err = RuntimeError(f"{method} {path} -> {e.code}")
                 time.sleep(2 * (attempt + 1))
@@ -557,6 +575,9 @@ def main():
         try:
             fn(cfg)
             return True
+        except TokenError as e:  # 토큰 문제면 다른 작업도 다 실패하고 로그 채널 전송도 불가
+            print(f"::error title=에필로그 봇 토큰 오류::{e}", flush=True)
+            sys.exit(1)
         except Exception as e:  # 한 작업이 실패해도 다음 작업은 계속, 오류는 로그 채널에 남김
             errors.append(e)
             try:
