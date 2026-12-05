@@ -39,6 +39,7 @@ jobs:
         env:
           DISCORD_TOKEN: ${{ secrets.EPILOGUE_DISCORD_TOKEN }}
           ALERT_WEBHOOK: ${{ secrets.EPILOGUE_ALERT_WEBHOOK }}
+          SHEET_WEBHOOK: ${{ secrets.EPILOGUE_SHEET_WEBHOOK }}
           DRY_RUN: ${{ vars.EPILOGUE_MODE == 'live' && !inputs.dry_run && 'false' || 'true' }}
         run: python epilogue_bot.py ${{ inputs.task || 'auto' }} epilogue_config.json
 
