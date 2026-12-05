@@ -561,6 +561,28 @@ def suggest(cfg):
     log("suggest 완료")
 
 
+def posted_recently(cfg, kind, hours=20):
+    """자동 실행 전에 봇이 최근 같은 글을 이미 올렸는지 확인.
+    state 저장(git push)이 실패하면 다음 실행(매분)마다 같은 글을 또 올리는 것을 막음."""
+    try:
+        if kind == "poll":
+            ch, hit = poll_channel(cfg), lambda m: bool(m.get("poll"))
+        else:
+            mark = {"suggest": "**주말 혼테일 출발 제안**", "unpaid": "**분배금 미지급 현황**"}[kind]
+            ch, hit = cfg["report_channel_id"], lambda m: mark in (m.get("content") or "")
+        me = api("GET", "/users/@me")["id"]
+        cutoff = (time.time() - hours * 3600) * 1000
+        for m in api("GET", f"/channels/{ch}/messages?limit=50") or []:
+            if m["author"]["id"] == me and snow_ms(m["id"]) >= cutoff and hit(m):
+                log(f"{kind}: {hours}시간 안에 이미 게시됨 ({m['id']}) → 다시 올리지 않음")
+                return True
+    except TokenError:
+        raise
+    except Exception as e:  # 확인 실패 시에는 원래대로 진행
+        log(f"{kind}: 중복 확인 실패, 그대로 진행 ({e})")
+    return False
+
+
 def main():
     from datetime import datetime, timezone
     tasks = ("verify", "audit", "unpaid", "poll", "suggest", "check", "auto")
@@ -599,6 +621,11 @@ def main():
     # 월요일 17:00 KST(= 08:00 UTC) 이후 첫 실행 때 주말 투표 1회 게시
     poll_due = (task == "auto" and cfg.get("poll", {}).get("enabled", True)
                 and now.weekday() == 0 and now.hour >= 8 and st.get("poll_last") != today)
+    if poll_due and posted_recently(cfg, "poll"):
+        poll_due = False
+        if not DRY:
+            st["poll_last"] = today
+            save_state(st)
     if task == "poll" or poll_due:
         if run("poll", poll) and poll_due and not DRY:
             st = load_state()
@@ -608,6 +635,11 @@ def main():
     st = load_state()
     sug_due = (task == "auto" and cfg.get("suggest", {}).get("enabled", True)
                and now.weekday() == 3 and now.hour >= 8 and st.get("suggest_last") != today)
+    if sug_due and posted_recently(cfg, "suggest"):
+        sug_due = False
+        if not DRY:
+            st["suggest_last"] = today
+            save_state(st)
     if task == "suggest" or sug_due:
         if run("suggest", suggest) and sug_due and not DRY:
             st = load_state()
@@ -615,6 +647,11 @@ def main():
             save_state(st)
     st = load_state()
     due = task == "auto" and now.weekday() == 0 and now.hour >= 12 and st.get("unpaid_last") != today
+    if due and posted_recently(cfg, "unpaid"):
+        due = False
+        if not DRY:
+            st["unpaid_last"] = today
+            save_state(st)
     if task == "unpaid" or due:
         if run("unpaid", unpaid) and due and not DRY:
             st = load_state()
