@@ -687,6 +687,32 @@ def attendance(cfg):
         save_state(st)
 
 
+def resolve_names(cfg, names):
+    """시트 이름(본캐) → 서버 닉 '닉/직업/레벨'의 첫 칸이 같은 멤버 ID. 별칭(예지건→예지쌤)은 거꾸로도 찾음."""
+    alias = cfg.get("attendance", {}).get("aliases", {})
+    back = {}
+    for k, v in alias.items():
+        back.setdefault(v, []).append(k)
+    ids, missing = [], []
+    for name in names:
+        hit = None
+        for q in [name] + back.get(name, []):
+            res = api("GET", f"/guilds/{cfg['guild_id']}/members/search?query={urllib.parse.quote(q)}&limit=10") or []
+            for m in res:
+                raw = m.get("nick") or m["user"].get("global_name") or m["user"]["username"]
+                first = raw.split("/")[0].strip()
+                if first == q or alias.get(first) == name:
+                    hit = m["user"]["id"]
+                    break
+            if hit:
+                break
+        if hit and hit not in ids:
+            ids.append(hit)
+        elif not hit:
+            missing.append(name)
+    return ids, missing
+
+
 def remind(cfg):
     """출발 N시간 전(기본 3) 해당 시간대 투표자를 일정-신청 채널에서 멘션.
     운영진이 출발 제안 글에 ❌ 반응을 달면 그 주 리마인드는 모두 취소."""
@@ -699,6 +725,16 @@ def remind(cfg):
     todo = [x for x in (plan or {}).get("items", []) if not x.get("done")]
     if not todo:
         return
+    for x in todo:  # 운영진이 이름으로 직접 넣은 일정(봇 투표가 없던 주)은 디스코드 ID로 바꿔 둠
+        if x.get("names") and not x.get("ids"):
+            x["ids"], missing = resolve_names(cfg, x["names"])
+            log(f"{x['date']} 명단 {len(x['names'])}명 중 {len(x['ids'])}명 디스코드 계정 확인"
+                + (f", 못 찾음 {len(missing)}명" if missing else ""))
+            if missing:
+                notify(cfg, f"⚠️ 출발 알림 명단({x['date']}) 중 디스코드에서 못 찾은 이름: "
+                            f"{', '.join(missing)} → 이 사람들은 알림 멘션에서 빠져요.")
+            x.pop("names")  # 공개 저장소라 닉네임은 ID로 바꾼 뒤 지움
+            save_state(st)
     kst_tz = timezone(timedelta(hours=9))
     now = datetime.now(kst_tz)
     before = float(rc.get("hours_before", 3))
