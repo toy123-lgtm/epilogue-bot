@@ -162,33 +162,42 @@ def verify(cfg):
                 if not DRY:
                     api("PUT", f"/channels/{ch}/messages/{m['id']}/reactions/{urllib.parse.quote(name)}/@me")
                     time.sleep(0.4)
+    # 여러 반응이 함께 달렸을 때 적용 순서: 길드원 > 용병 > 손님 (설정 emoji_priority로 변경 가능)
+    order = cfg.get("emoji_priority") or ["✅", "⚔️", "🎫", "🎟️"]
+    rank = {norm(e): i for i, e in enumerate(order)}
     granted = 0
     events = []
     for m in msgs:
         author = m["author"]
         if author.get("bot"):
             continue
+        # 운영진이 단 반응을 모두 모은 뒤 우선순위가 가장 높은 하나만 적용.
+        # (예전엔 글의 반응 순서대로 처리해서 🎫·⚔️가 같이 달리면 손님↔용병을 매 실행마다 번갈아 바꿨음)
+        approved = []
         for r in m.get("reactions", []):
             name = r["emoji"]["name"]
-            rule = rules.get(norm(name))
-            if not rule:
+            if norm(name) not in rules:
                 continue
             emoji = urllib.parse.quote(name)
             users = api("GET", f"/channels/{ch}/messages/{m['id']}/reactions/{emoji}?limit=100") or []
             approver = next((u for u in users if is_staff(u)), None)
-            if not approver:
-                continue  # 운영진이 단 반응이 아님
-            target = member(author["id"])
-            if not target:
-                log(f"건너뜀: {author['id']} 서버에 없음")
-                break
-            have = set(target["roles"])
+            if approver:
+                approved.append((rank.get(norm(name), len(rank)), name, approver))
+        if not approved:
+            continue  # 운영진이 단 반응이 아님
+        target = member(author["id"])
+        if not target:
+            log(f"건너뜀: {author['id']} 서버에 없음")
+            continue
+        have = set(target["roles"])
+        for _, name, approver in sorted(approved, key=lambda x: x[0]):
+            rule = rules[norm(name)]
             if have & set(rule.get("skip_if_has", [])):
                 continue
             add = rule["add"]
             remove = [x for x in rule.get("remove", []) if x in have]
             if add in have and not remove:
-                continue
+                break  # 이미 맞는 상태
             if add not in have:
                 log(f"{author['id']}: {name} -> 역할 {add} 지급")
                 if not DRY:
