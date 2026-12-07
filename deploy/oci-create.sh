@@ -20,7 +20,7 @@ if [ -z "$SUB" ] || [ "$SUB" = "None" ]; then
   SUB=$(oci network subnet create -c "$T" --vcn-id "$VCN" --cidr-block 10.0.0.0/24 \
         --display-name epilogue-subnet --wait-for-state AVAILABLE --query data.id --raw-output)
 fi
-[ -f ~/.ssh/epilogue ] || ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/epilogue
+[ -f ~/.ssh/epilogue ] || ssh-keygen -q -t rsa -b 4096 -N "" -f ~/.ssh/epilogue
 curl -fsSL https://raw.githubusercontent.com/toy123-lgtm/epilogue-bot/server-live-buttons/deploy/cloud-init.sh -o ~/epilogue-init.sh
 
 launch() { # shape image-shape-filter shape-config
