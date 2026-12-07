@@ -12,8 +12,6 @@ on:
         type: choice
         options: [auto, check, suggest, remind, selftest, distcheck, backfill, autoclose]
         default: auto
-  schedule:
-    - cron: "17 * * * *"   # 백업용: 외부 스케줄러(cron-job.org)가 멈춰도 매시간 실행
 
 permissions:
   contents: write   # epilogue_state.json 저장용
@@ -24,8 +22,9 @@ concurrency:
 
 jobs:
   run:
-    # 저장소 변수 EPILOGUE_MODE: dry = 미리보기, live = 실제 반영, 비어 있으면 중지
-    if: vars.EPILOGUE_MODE != ''
+    # 2026-12 부터 봇은 오라클 서버에서 상시 실행 (deploy/ 참고). 같이 돌면 글이 두 번 올라가므로 여기선 실행 안 함.
+    # 서버가 멈춰 임시로 되살릴 때만 아래 줄을 vars.EPILOGUE_MODE != '' 로 바꾸세요.
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
