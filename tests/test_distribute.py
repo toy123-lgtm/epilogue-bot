@@ -1,0 +1,390 @@
+"""분배 체크리스트(distribute) 시뮬레이션 테스트: 가짜 디스코드 API로 실제 흐름을 돌려 봄.
+실행: python -m unittest discover -s tests
+"""
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+import unittest
+import urllib.parse
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import epilogue_bot as bot  # noqa: E402
+
+G, FORUM, OTHER_FORUM = "1", "100", "999"
+BOT, AUTHOR, STAFF, RANDO = "9", "10", "11", "12"
+TAG_UNPAID, TAG_PART, TAG_DONE, TAG_ZAK = "t1", "t2", "t3", "t4"
+
+
+_n = [0]
+
+
+def snow(ms_ago=0):
+    _n[0] += 1  # 같은 밀리초에 만든 글도 ID가 겹치지 않게
+    ms = int(time.time() * 1000) - ms_ago
+    return str(((ms - 1420070400000) << 22) + _n[0])
+
+
+def user(uid, bot_=False):
+    return {"id": uid, "username": f"u{uid}", "bot": bot_}
+
+
+class FakeDiscord:
+    def __init__(self):
+        self.threads = {}   # tid -> {parent_id, applied_tags, archived}
+        self.msgs = {}      # (ch, mid) -> message
+        self.reacts = {}    # (ch, mid) -> {emoji: [uid]}
+        self.members = {AUTHOR: [], STAFF: ["staff"], RANDO: [], "20": [], "21": []}
+        self.seq = int(snow())
+        self.calls = []
+        self.forum = {"id": FORUM, "name": "카쿰-분배금", "available_tags": [
+            {"id": TAG_UNPAID, "name": "🔴 미지급"}, {"id": TAG_PART, "name": "🟡 일부지급"},
+            {"id": TAG_DONE, "name": "🟢 지급완료"}, {"id": TAG_ZAK, "name": "🔥 자쿰"}]}
+
+    def new_id(self):
+        self.seq += 1 << 22
+        return str(self.seq)
+
+    def post(self, mentions, author=AUTHOR, parent=FORUM, ago=0, tags=(TAG_UNPAID,)):
+        tid = snow(ago)
+        self.threads[tid] = {"id": tid, "parent_id": parent, "applied_tags": list(tags), "archived": False}
+        self.msgs[(tid, tid)] = {"id": tid, "author": user(author, author == BOT), "content": "",
+                                 "mentions": mentions, "edited_timestamp": None}
+        return tid
+
+    def react(self, tid, mid, emoji, uid):
+        self.reacts.setdefault((tid, mid), {}).setdefault(emoji, []).append(uid)
+
+    def unreact(self, tid, mid, emoji, uid):
+        self.reacts[(tid, mid)][emoji].remove(uid)
+
+    def __call__(self, method, path, body=None, reason=None):
+        self.calls.append((method, path))
+        path, _, _ = path.partition("?")
+        if path == "/users/@me":
+            return user(BOT, True)
+        m = re.fullmatch(r"/channels/(\d+)/messages", path)
+        if m and method == "GET":
+            return [dict(v) for (ch, _), v in self.msgs.items() if ch == m[1]][::-1]
+        m = re.fullmatch(r"/channels/(\d+)/threads/archived/public", path)
+        if m:
+            return {"threads": [t for t in self.threads.values() if t["archived"] and t["parent_id"] == m[1]]}
+        m = re.fullmatch(r"/guilds/1/threads/active", path)
+        if m:
+            return {"threads": [t for t in self.threads.values() if not t["archived"]]}
+        m = re.fullmatch(r"/guilds/1/members/(\d+)", path)
+        if m:
+            r = self.members.get(m[1])
+            return None if r is None else {"roles": r, "user": user(m[1])}
+        m = re.fullmatch(r"/channels/(\d+)", path)
+        if m:
+            if m[1] == FORUM:
+                return self.forum
+            t = self.threads.get(m[1])
+            if method == "PATCH":
+                if "applied_tags" in body and t["archived"]:
+                    raise RuntimeError("PATCH -> 400 b'{\"code\": 50083}'")
+                t.update(body)
+            return t
+        m = re.fullmatch(r"/channels/(\d+)/messages", path)
+        if m and method == "POST":
+            if self.threads[m[1]]["archived"]:
+                raise RuntimeError("POST -> 400 b'{\"code\": 50083}'")
+            mid = self.new_id()
+            self.msgs[(m[1], mid)] = {"id": mid, "author": user(BOT, True), "content": body["content"]}
+            assert body["allowed_mentions"] == {"parse": []}
+            return self.msgs[(m[1], mid)]
+        m = re.fullmatch(r"/channels/(\d+)/messages/(\d+)", path)
+        if m:
+            msg = self.msgs.get((m[1], m[2]))
+            if msg is None:
+                return None
+            if method == "PATCH":
+                if self.threads[m[1]]["archived"]:
+                    raise RuntimeError("PATCH -> 400 b'{\"code\": 50083}'")
+                msg["content"] = body["content"]
+            out = dict(msg)
+            out["reactions"] = [{"emoji": {"name": e}, "count": len(us), "me": BOT in us}
+                                for e, us in self.reacts.get((m[1], m[2]), {}).items() if us]
+            return out
+        m = re.fullmatch(r"/channels/(\d+)/messages/(\d+)/reactions/([^/]+)(/@me)?", path)
+        if m:
+            emoji = urllib.parse.unquote(m[3])
+            if method == "PUT":
+                if self.threads[m[1]]["archived"]:
+                    raise RuntimeError("PUT -> 400 b'{\"code\": 50083}'")
+                self.react(m[1], m[2], emoji, BOT)
+                return None
+            if method == "DELETE":
+                self.unreact(m[1], m[2], emoji, BOT)
+                return None
+            us = self.reacts.get((m[1], m[2]), {}).get(emoji, [])
+            return [user(u, u == BOT) for u in us]
+        raise AssertionError(f"unexpected {method} {path}")
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.d = FakeDiscord()
+        self.notes = []
+        fd, self.state = tempfile.mkstemp()
+        os.close(fd)
+        os.remove(self.state)
+        for name, val in (("api", self.d), ("notify", lambda cfg, text: self.notes.append(text)),
+                          ("STATE_PATH", self.state), ("DRY", False)):
+            p = mock.patch.object(bot, name, val)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch("epilogue_bot.time.sleep", lambda s: None)
+        p.start()
+        self.addCleanup(p.stop)
+        self.cfg = {"guild_id": G, "staff_role_ids": ["staff"], "forum_channel_ids": [FORUM],
+                    "unpaid_tag_keywords": ["미지급", "일부지급"]}
+        bot.distribute(self.cfg)  # 첫 실행: 기준 시각 기록
+        with open(self.state, encoding="utf-8") as f:
+            self.assertIn("since", json.load(f)["dist"])  # 저장 안 되면 이후 새 글을 영영 못 잡음
+
+    def tearDown(self):
+        if os.path.exists(self.state):
+            os.remove(self.state)
+
+    def st(self):
+        with open(self.state, encoding="utf-8") as f:
+            return json.load(f)["dist"]["threads"]
+
+    def checklist(self, tid, i=0):
+        return self.st()[tid]["msgs"][i]
+
+    def body(self, tid, i=0):
+        return self.d.msgs[(tid, self.checklist(tid, i))]["content"]
+
+
+
+class DistributeTest(Base):
+    def test_old_posts_ignored(self):
+        self.d.post([user("20")], ago=3600_000)
+        bot.distribute(self.cfg)
+        self.assertFalse(any(m == "POST" for m, _ in self.d.calls))
+
+    def test_full_flow(self):
+        tid = self.d.post([user("20"), user("21"), user("20"), user(BOT, True), user(AUTHOR)])
+        bot.distribute(self.cfg)
+        b = self.body(tid)
+        self.assertIn("(0/2 완료)", b)  # 중복·봇·글쓴이 제외
+        mid = self.checklist(tid)
+        self.assertEqual(sorted(self.d.reacts[(tid, mid)]), ["🇦", "🇧"])
+
+        # 다른 사람이 누르면 무시
+        self.d.react(tid, mid, "🇦", RANDO)
+        bot.distribute(self.cfg)
+        self.assertIn("(0/2 완료)", self.body(tid))
+
+        # 글쓴이가 누르면 체크
+        self.d.react(tid, mid, "🇦", AUTHOR)
+        bot.distribute(self.cfg)
+        self.assertIn("(1/2 완료)", self.body(tid))
+        self.assertRegex(self.body(tid), r"🇦 ✅ <@20> \(\d+/\d+ \d\d:\d\d\)")
+
+        # 아무 변화 없으면 수정·반응 조회 안 함
+        self.d.calls.clear()
+        bot.distribute(self.cfg)
+        self.assertFalse([c for c in self.d.calls if c[0] == "PATCH" or "/reactions/" in c[1]])
+
+        # 운영진이 나머지 체크 → 완료 + 태그 변경
+        self.d.react(tid, mid, "🇧", STAFF)
+        bot.distribute(self.cfg)
+        self.assertIn("✅ **분배 완료** (2/2)", self.body(tid))
+        self.assertNotIn("-#", self.body(tid))
+        self.assertEqual(self.d.threads[tid]["applied_tags"], [TAG_DONE])
+
+        # 잘못 눌러서 빼면 되돌림 + 태그 복구
+        self.d.unreact(tid, mid, "🇧", STAFF)
+        bot.distribute(self.cfg)
+        self.assertIn("(1/2 완료)", self.body(tid))
+        self.assertEqual(self.d.threads[tid]["applied_tags"], [TAG_UNPAID])
+
+    def test_no_mentions_then_edit(self):
+        tid = self.d.post([])
+        bot.distribute(self.cfg)
+        self.assertTrue(self.st()[tid]["none"])
+        self.assertFalse(any(m == "POST" for m, _ in self.d.calls))
+        self.d.msgs[(tid, tid)].update(mentions=[user("20")], edited_timestamp="2026-12-07T00:00:00")
+        bot.distribute(self.cfg)
+        self.assertIn("(0/1 완료)", self.body(tid))
+
+    def test_edit_add_remove(self):
+        tid = self.d.post([user("20"), user("21")])
+        bot.distribute(self.cfg)
+        mid = self.checklist(tid)
+        self.d.react(tid, mid, "🇦", AUTHOR)
+        bot.distribute(self.cfg)
+        self.d.msgs[(tid, tid)].update(mentions=[user("20"), user(RANDO)], edited_timestamp="e1")
+        bot.distribute(self.cfg)
+        b = self.body(tid)
+        self.assertIn("(1/2 완료)", b)  # 20은 체크 유지, 21 빠짐, 12 추가
+        self.assertNotIn("<@21>", b)
+        self.assertIn("🇨 ⬜ <@12>", b)  # 빠진 자리(🇧)는 재사용 안 함
+        self.assertEqual(self.d.reacts[(tid, mid)]["🇧"], [])  # 빠진 사람 자리의 봇 반응 제거
+        self.assertIn("🇨", self.d.reacts[(tid, mid)])
+
+    def test_since_saved_then_later_post_detected(self):
+        with open(self.state, encoding="utf-8") as f:
+            st = json.load(f)
+        st["dist"]["since"] -= 120_000  # 2분 전에 켠 것처럼
+        with open(self.state, "w", encoding="utf-8") as f:
+            json.dump(st, f)
+        tid = self.d.post([user("20")], ago=60_000)  # 켠 뒤 1분 뒤 올라온 글
+        bot.distribute(self.cfg)
+        self.assertIn("(0/1 완료)", self.body(tid))
+
+    def test_reuses_checklist_when_state_lost(self):
+        tid = self.d.post([user("20")])
+        bot.distribute(self.cfg)
+        first = self.checklist(tid)
+        with open(self.state, encoding="utf-8") as f:
+            st = json.load(f)
+        st["dist"]["threads"].pop(tid)  # state 저장(push) 실패 상황
+        with open(self.state, "w", encoding="utf-8") as f:
+            json.dump(st, f)
+        bot.distribute(self.cfg)
+        self.assertEqual(self.checklist(tid), first)
+        self.assertEqual(sum(1 for m, p in self.d.calls if m == "POST"), 1)
+
+    def test_tag_retry_after_permission_fixed(self):
+        tid = self.d.post([user("20")], tags=(TAG_PART, TAG_ZAK))
+        bot.distribute(self.cfg)
+        real = self.d.__call__
+        def deny(method, path, body=None, reason=None):
+            if method == "PATCH" and path == f"/channels/{tid}" and "applied_tags" in (body or {}):
+                raise RuntimeError("PATCH -> 403 b'missing'")
+            return real(method, path, body)
+        bot.api = deny
+        self.d.react(tid, self.checklist(tid), "🇦", AUTHOR)
+        bot.distribute(self.cfg)
+        bot.distribute(self.cfg)
+        self.assertEqual(len([n for n in self.notes if "포스트 관리하기" in n]), 1)  # 경고는 1번만
+        bot.api = self.d  # 권한 켬
+        bot.distribute(self.cfg)
+        self.assertEqual(self.d.threads[tid]["applied_tags"], [TAG_DONE, TAG_ZAK])
+        self.d.unreact(tid, self.checklist(tid), "🇦", AUTHOR)
+        bot.distribute(self.cfg)
+        self.assertEqual(self.d.threads[tid]["applied_tags"], [TAG_PART, TAG_ZAK])  # 일부지급으로 복구
+
+    def test_swap_reactor_same_count(self):
+        tid = self.d.post([user("20")])
+        bot.distribute(self.cfg)
+        mid = self.checklist(tid)
+        self.d.react(tid, mid, "🇦", RANDO)
+        bot.distribute(self.cfg)
+        self.d.unreact(tid, mid, "🇦", RANDO)
+        self.d.react(tid, mid, "🇦", AUTHOR)  # 개수는 그대로 2
+        bot.distribute(self.cfg)
+        self.assertIn("✅ **분배 완료**", self.body(tid))
+
+    def test_more_than_20(self):
+        ids = [str(1000 + i) for i in range(23)]
+        for u in ids:
+            self.d.members[u] = []
+        tid = self.d.post([user(u) for u in ids])
+        bot.distribute(self.cfg)
+        recs = self.st()[tid]
+        self.assertEqual(len(recs["msgs"]), 2)
+        self.assertIn("(0/23 완료) · 1/2", self.body(tid, 0))
+        self.assertIn("· 2/2", self.body(tid, 1))
+        self.assertEqual(len(self.d.reacts[(tid, recs["msgs"][0])]), 20)
+        self.assertEqual(len(self.d.reacts[(tid, recs["msgs"][1])]), 3)
+
+    def test_other_forum_and_bot_post_ignored(self):
+        self.d.post([user("20")], parent=OTHER_FORUM)
+        self.d.post([user("20")], author=BOT)
+        bot.distribute(self.cfg)
+        self.assertFalse(any(m == "POST" for m, _ in self.d.calls))
+
+    def test_archived_thread_unarchived_for_update(self):
+        tid = self.d.post([user("20")])
+        bot.distribute(self.cfg)
+        mid = self.checklist(tid)
+        self.d.threads[tid]["archived"] = True
+        self.d.react(tid, mid, "🇦", AUTHOR)
+        bot.distribute(self.cfg)
+        self.assertIn("✅ **분배 완료** (1/1)", self.body(tid))
+        self.assertEqual(self.d.threads[tid]["applied_tags"], [TAG_DONE])
+
+    def test_checklist_deleted_stops_tracking(self):
+        tid = self.d.post([user("20")])
+        bot.distribute(self.cfg)
+        del self.d.msgs[(tid, self.checklist(tid))]
+        bot.distribute(self.cfg)
+        self.assertTrue(self.st()[tid]["off"])
+        n = len(self.d.calls)
+        bot.distribute(self.cfg)
+        self.assertFalse(any(m == "POST" for m, _ in self.d.calls[n:]))
+
+
+class AutoCloseTest(Base):
+    DAY = 86400_000
+
+    def posts_in(self, tid):
+        return [v["content"] for (ch, mid), v in self.d.msgs.items() if ch == tid and mid != tid]
+
+    def test_old_unpaid_closed_once(self):
+        old = self.d.post([], ago=15 * self.DAY, tags=(TAG_PART, TAG_ZAK))
+        old_arch = self.d.post([], ago=40 * self.DAY)
+        self.d.threads[old_arch]["archived"] = True
+        young = self.d.post([], ago=13 * self.DAY)
+        paid = self.d.post([], ago=20 * self.DAY, tags=(TAG_DONE,))
+        bot.autoclose(self.cfg)
+        self.assertEqual(self.d.threads[old]["applied_tags"], [TAG_DONE, TAG_ZAK])
+        self.assertEqual(self.d.threads[old_arch]["applied_tags"], [TAG_DONE])
+        self.assertIn("자동으로 완료", self.posts_in(old)[0])
+        self.assertEqual(self.posts_in(old_arch)[0].count("자동으로 완료"), 1)
+        self.assertEqual(self.d.threads[young]["applied_tags"], [TAG_UNPAID])
+        self.assertEqual(self.posts_in(young) + self.posts_in(paid), [])
+        self.assertTrue(any("자동 완료" in n and "2건" in n for n in self.notes))
+
+        # 6시간 안엔 다시 안 봄, 누가 다시 미지급으로 바꿔도 재처리 안 함
+        self.d.threads[old]["applied_tags"] = [TAG_UNPAID]
+        bot.autoclose(self.cfg)
+        with open(self.state, encoding="utf-8") as f:
+            st = json.load(f)
+        st["dist"]["autoclose_at"] = 0
+        with open(self.state, "w", encoding="utf-8") as f:
+            json.dump(st, f)
+        bot.autoclose(self.cfg)
+        self.assertEqual(self.d.threads[old]["applied_tags"], [TAG_UNPAID])
+        self.assertEqual(len(self.posts_in(old)), 1)
+
+    def test_tracked_checklist_stops_when_auto_closed(self):
+        with open(self.state, encoding="utf-8") as f:
+            st = json.load(f)
+        st["dist"]["since"] -= 20 * self.DAY
+        with open(self.state, "w", encoding="utf-8") as f:
+            json.dump(st, f)
+        tid = self.d.post([user("20")], ago=15 * self.DAY)
+        bot.distribute(self.cfg)
+        bot.autoclose(self.cfg)
+        self.assertTrue(self.st()[tid]["off"])
+        self.assertEqual(self.d.threads[tid]["applied_tags"], [TAG_DONE])
+
+
+class BackfillTest(Base):
+    def test_backfill_only_young_unpaid(self):
+        young = self.d.post([user("20")], ago=5 * 86400_000)
+        arch = self.d.post([user("21")], ago=3 * 86400_000, tags=(TAG_PART,))
+        self.d.threads[arch]["archived"] = True
+        paid = self.d.post([user("20")], ago=5 * 86400_000, tags=(TAG_DONE,))
+        old = self.d.post([user("20")], ago=20 * 86400_000)
+        bot.backfill(self.cfg)
+        self.assertIn("(0/1 완료)", self.body(young))
+        self.assertIn("(0/1 완료)", self.body(arch))  # 보관된 글도 풀어서 게시
+        for t in (paid, old):
+            self.assertNotIn(t, self.st())
+        bot.backfill(self.cfg)  # 두 번 돌려도 중복 게시 없음
+        self.assertEqual(sum(1 for (ch, mid) in self.d.msgs if ch != mid), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
