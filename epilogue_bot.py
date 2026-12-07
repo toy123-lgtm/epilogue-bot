@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """에필로그 디스코드 운영 봇 (표준 라이브러리만 사용, 설치 불필요)
 
-사용법: python epilogue_bot.py verify|audit|unpaid|poll|auto [config.json]
+사용법: python epilogue_bot.py verify|audit|distribute|unpaid|poll|auto [config.json]
   verify = 가입-인증 글의 운영진 반응(✅/🎫)을 보고 역할 지급
   audit  = 감사 로그에서 수동 역할 변경(길드원/손님)을 찾아 로그 채널에 기록
+  distribute = 분배금 포럼 새 글의 멘션 대상자별 체크리스트(반응으로 체크, 전원 완료 시 '완료' 태그) (auto에 포함)
   unpaid = 분배금 포럼의 미지급 글 목록 게시
   poll   = 일정-신청 채널에 이번 주말(금/토/일) 혼테일 참여 가능 시간 투표 게시
   suggest= 최근 투표를 집계해 출발 가능 시간대를 운영진 채널에 제안 (목 17:00 KST 자동)
   check  = 투표 채널 권한 점검 (읽기만 함)
   remind = 목요일 제안의 출발 시간대 3시간 전, 그 시간대 투표자에게 일정-신청 채널에서 알림 (auto에 포함)
-  auto   = verify + audit 실행, 월요일 17:00(KST) 이후 첫 실행 때 poll,
+  auto   = verify + audit + distribute 실행, 월요일 17:00(KST) 이후 첫 실행 때 poll,
            월요일 21:00(KST) 이후 첫 실행 때 unpaid도 실행(각각 하루 1회)
 환경변수:
   DISCORD_TOKEN  봇 토큰 (GitHub Secrets에 저장)
@@ -316,6 +317,353 @@ def unpaid(cfg):
             api("POST", f"/channels/{cfg['report_channel_id']}/messages",
                 {"content": c, "allowed_mentions": {"parse": []}})
     log(f"unpaid 완료: {total}건")
+
+
+LETTERS = [chr(0x1F1E6 + i) for i in range(20)]  # 🇦~🇹: 메시지 하나에 달 수 있는 반응 종류 최대 20개
+DIST_FOOTER = ("-# 분배금을 보낸 뒤 그 사람 앞 글자(🇦🇧…) 반응을 누르면 2분 안에 ✅로 바뀌어요. "
+               "글쓴이·운영진만 체크되고, 잘못 눌렀으면 반응을 빼면 돼요.")
+
+
+def kst_str(ms):
+    from datetime import datetime, timedelta, timezone
+    t = datetime.fromtimestamp(ms / 1000, timezone(timedelta(hours=9)))
+    return f"{t.month}/{t.day} {t.hour:02d}:{t.minute:02d}"
+
+
+def thread_call(tid, method, path, body=None):
+    """보관(archived)된 포럼 글이면 보관을 풀고 한 번 더 시도."""
+    try:
+        return api(method, path, body)
+    except RuntimeError as e:
+        if "50083" not in str(e):  # 50083 = 보관된 스레드
+            raise
+        api("PATCH", f"/channels/{tid}", {"archived": False})
+        return api(method, path, body)
+
+
+def dist_recipients(starter):
+    """원글에서 멘션된 사람(봇·글쓴이 제외, 중복 제거). 역할·@everyone 멘션은 대상 아님."""
+    out = []
+    for u in starter.get("mentions", []):
+        if u.get("bot") or u["id"] == starter["author"]["id"] or u["id"] in out:
+            continue
+        out.append(u["id"])
+    return out
+
+
+def dist_render(rec):
+    """체크리스트 메시지 본문 목록 (메시지 하나당 최대 20명)."""
+    items = rec["items"]
+    done = sum(1 for x in items if x.get("t"))
+    total = len(items)
+    n = len(rec["msgs"])
+    out = []
+    for i in range(n):
+        head = (f"✅ **분배 완료** ({done}/{total})" if total and done == total
+                else f"💰 **분배 현황** ({done}/{total} 완료)")
+        if n > 1:
+            head += f" · {i + 1}/{n}"
+        lines = [head]
+        mine = sorted((x for x in items if x["m"] == i), key=lambda x: x["s"])
+        for x in mine:
+            mark = f"✅ <@{x['u']}> ({kst_str(x['t'])})" if x.get("t") else f"⬜ <@{x['u']}>"
+            lines.append(f"{LETTERS[x['s']]} {mark}")
+        if not mine:
+            lines.append("(이 메시지의 대상은 원글 수정으로 빠졌어요)")
+        if done < total:
+            lines += ["", DIST_FOOTER]
+        out.append("\n".join(lines)[:1990])
+    return out
+
+
+def dist_place(rec, uid):
+    """새 대상자에게 글자 자리 배정. 빠진 사람 자리는 재사용하지 않음(남은 반응이 오인되지 않게)."""
+    if rec["next"] and rec["next"][-1] < len(LETTERS):
+        m = len(rec["next"]) - 1
+    else:
+        rec["next"].append(0)
+        rec["msgs"].append(None)  # 아직 게시 전
+        m = len(rec["next"]) - 1
+    item = {"u": uid, "m": m, "s": rec["next"][m], "t": None}
+    rec["next"][m] += 1
+    rec["items"].append(item)
+    return item
+
+
+def dist_tags(cfg, rec, tid, complete, forum_cache):
+    """완료되면 포럼 글 태그를 미지급/일부지급 → 완료로, 완료가 풀리면 되돌림."""
+    fid = rec["forum"]
+    if fid not in forum_cache:
+        forum_cache[fid] = api("GET", f"/channels/{fid}") or {}
+    tags = forum_cache[fid].get("available_tags", [])
+    kws = cfg.get("unpaid_tag_keywords", ["미지급", "일부지급"])
+    done_kw = cfg.get("distribute", {}).get("done_tag_keyword", "완료")
+    unpaid_ids = [t["id"] for t in tags if any(k in t["name"] for k in kws)]
+    done_tag = next((t["id"] for t in tags
+                     if done_kw in t["name"] and t["id"] not in unpaid_ids), None)
+    if not done_tag:
+        log(f"{tid}: 포럼에 '{done_kw}' 태그가 없어 태그 변경 생략")
+        return True
+    th = api("GET", f"/channels/{tid}")
+    if not th:
+        return True
+    cur = th.get("applied_tags", [])
+    if complete:
+        removed = [x for x in cur if x in unpaid_ids]
+        new = [done_tag] + [x for x in cur if x not in unpaid_ids and x != done_tag]
+    else:
+        removed = None
+        new = [x for x in cur if x != done_tag]
+        if unpaid_ids and not set(new) & set(unpaid_ids):
+            back = [x for x in rec.get("removed_tags") or [] if x in unpaid_ids]  # 완료 전 태그(일부지급 등) 복구
+            exact = next((t["id"] for t in tags if kws[0] in t["name"]), unpaid_ids[0])
+            new = (back or [exact]) + new
+    new = new[:5]  # 포럼 글 태그는 최대 5개
+    if new == cur or not new:  # 태그 필수 포럼에서 빈 태그로 바꾸지 않음
+        return True
+    log(f"{tid}: 태그 변경 {cur} -> {new}")
+    if DRY:
+        return True
+    try:
+        thread_call(tid, "PATCH", f"/channels/{tid}", {"applied_tags": new})
+    except RuntimeError as e:
+        if " 403 " not in str(e):
+            raise
+        if not rec.get("tag_warned"):
+            rec["tag_warned"] = True
+            notify(cfg, f"⚠️ <#{tid}> 분배 완료 태그를 못 바꿨어요. 에필로그 봇 역할에 "
+                        "**스레드 관리하기** 권한이 있는지 확인해 주세요. (권한을 켜면 자동으로 다시 시도해요)")
+        return False
+    if complete:
+        rec["removed_tags"] = removed
+    rec.pop("tag_warned", None)
+    return True
+
+
+def distribute(cfg):
+    """분배금 포럼 새 글에 멘션된 사람별 체크리스트를 달고, 글쓴이(또는 운영진)의 반응으로 완료 체크.
+    봇이 상시 접속이 아니라 2분마다 실행되므로 버튼 대신 반응(🇦🇧…)을 씀."""
+    dc = cfg.get("distribute", {})
+    if not dc.get("enabled", True):
+        return
+    g = cfg["guild_id"]
+    forums = set(dc.get("forum_channel_ids") or cfg["forum_channel_ids"])
+    staff = set(cfg["staff_role_ids"])
+    now = int(time.time() * 1000)
+    max_age = float(dc.get("max_age_days", 30)) * 86400000
+    recheck = float(dc.get("recheck_hours", 24)) * 3600000
+    keep_done = float(dc.get("keep_done_days", 3)) * 86400000
+
+    st = load_state()
+    d = st.setdefault("dist", {})
+    changed = False
+    if "since" not in d:
+        # 기능을 켠 이후 새 글만 대상 (예전 글에 한꺼번에 달지 않음). 미리보기는 최근 하루치로 시험.
+        d["since"] = now - (86400000 if DRY else 0)
+        changed = True  # 기준 시각을 꼭 저장해야 다음 실행부터 새 글을 잡음
+    threads = d.setdefault("threads", {})
+
+    # 오래된 기록 정리
+    for tid in list(threads):
+        if now - snow_ms(tid) > max_age * 2:
+            threads.pop(tid)
+            changed = True
+
+    members = {}
+
+    def can_check(u, rec):
+        if u.get("bot"):
+            return False
+        if u["id"] == rec["author"]:
+            return True
+        if u["id"] not in members:
+            members[u["id"]] = api("GET", f"/guilds/{g}/members/{u['id']}")
+        m = members[u["id"]]
+        return bool(m and staff & set(m["roles"]))
+
+    active = (api("GET", f"/guilds/{g}/threads/active") or {}).get("threads", [])
+    for t in active:
+        tid = t["id"]
+        if t.get("parent_id") in forums and tid not in threads \
+                and snow_ms(tid) >= max(d["since"], now - max_age):
+            threads[tid] = {"forum": t["parent_id"], "new": True}
+
+    forum_cache = {}
+    posted = 0
+    me = []
+
+    def existing_checklists(tid):
+        """state 저장(git push)이 실패했던 경우 대비: 이 글에 봇이 이미 단 체크리스트를 찾아 재사용."""
+        if not me:
+            me.append(api("GET", "/users/@me")["id"])
+        found = [m for m in api("GET", f"/channels/{tid}/messages?limit=50") or []
+                 if m["author"]["id"] == me[0]
+                 and (m.get("content") or "").startswith(("💰 **분배 현황**", "✅ **분배 완료**"))]
+        return [m["id"] for m in sorted(found, key=lambda m: int(m["id"]))]
+    for tid, rec in list(threads.items()):
+        if rec.get("off"):
+            continue
+        age = now - snow_ms(tid)
+        if rec.get("new") or rec.get("none"):
+            if rec.get("none") and age > recheck:
+                threads[tid] = {"off": True}  # 멘션 없는 글: 하루 지나면 더 안 봄
+                changed = True
+                continue
+        elif rec.get("complete") and now - rec.get("done_at", now) > keep_done:
+            threads[tid] = {"off": True}
+            changed = True
+            continue
+        elif age > max_age:
+            threads[tid] = {"off": True}  # 오래 미완료면 주간 미지급 알림에 맡김
+            changed = True
+            continue
+
+        try:
+            starter = api("GET", f"/channels/{tid}/messages/{tid}")
+            if not starter or starter["author"].get("bot"):
+                threads[tid] = {"off": True}  # 원글 삭제 또는 봇 글
+                changed = True
+                continue
+            edited = starter.get("edited_timestamp")
+
+            if rec.get("new") or rec.get("none"):
+                if rec.get("none") and edited == rec.get("edited"):
+                    continue
+                ids = dist_recipients(starter)
+                if not ids:
+                    threads[tid] = {"forum": rec["forum"], "none": True, "edited": edited}
+                    changed = True
+                    continue
+                rec = threads[tid] = {"forum": rec["forum"], "author": starter["author"]["id"],
+                                      "edited": edited, "msgs": [], "next": [], "items": [],
+                                      "counts": {}}
+                for uid in ids:
+                    dist_place(rec, uid)
+                for i, mid in enumerate(existing_checklists(tid)[:len(rec["msgs"])]):
+                    rec["msgs"][i] = mid
+                    log(f"{tid}: 이미 게시된 체크리스트 {mid} 재사용")
+                changed = True
+            elif edited != rec.get("edited"):
+                ids = dist_recipients(starter)
+                have = [x["u"] for x in rec["items"]]
+                gone = [x for x in rec["items"] if x["u"] not in ids]
+                for x in gone:  # 빠진 사람: 봇 반응도 제거
+                    rec["items"].remove(x)
+                    mid = rec["msgs"][x["m"]]
+                    if mid and not DRY:
+                        try:
+                            thread_call(tid, "DELETE", f"/channels/{tid}/messages/{mid}/reactions/"
+                                        f"{urllib.parse.quote(LETTERS[x['s']])}/@me")
+                        except RuntimeError as e:
+                            log(f"{tid}: 반응 제거 실패 ({e})")
+                for uid in ids:
+                    if uid not in have:
+                        dist_place(rec, uid)
+                rec["edited"] = edited
+                changed = True
+                log(f"{tid}: 원글 수정 반영 (추가 {len([u for u in ids if u not in have])}, 제외 {len(gone)})")
+
+            # 새로 필요한 체크리스트 메시지 게시
+            bodies = dist_render(rec)
+            for i, mid in enumerate(rec["msgs"]):
+                if mid:
+                    continue
+                slots = sorted(x["s"] for x in rec["items"] if x["m"] == i)
+                log(f"{tid}: 분배 체크리스트 게시 ({len(slots)}명)")
+                if DRY:
+                    rec["msgs"][i] = f"dry{i}"
+                    continue
+                msg = thread_call(tid, "POST", f"/channels/{tid}/messages",
+                                  {"content": bodies[i], "allowed_mentions": {"parse": []}})
+                rec["msgs"][i] = msg["id"]
+                posted += 1
+                save_state(st)  # 반응 다는 중 실패해도 같은 글을 또 올리지 않게 먼저 저장
+                for s in slots:
+                    thread_call(tid, "PUT", f"/channels/{tid}/messages/{msg['id']}/reactions/"
+                                f"{urllib.parse.quote(LETTERS[s])}/@me")
+                    rec["counts"][f"{i}:{s}"] = 1  # 봇 반응 1개 = 아직 아무도 안 누름 (조회 생략용)
+                    time.sleep(0.3)
+            if DRY and any(str(m).startswith("dry") for m in rec["msgs"]):
+                for b in bodies:
+                    log(f"{tid} 미리보기:\n{b}")
+                continue
+
+            # 반응 확인 → 체크 상태 갱신
+            contents = {}
+            for i, mid in enumerate(rec["msgs"]):
+                msg = api("GET", f"/channels/{tid}/messages/{mid}")
+                if not msg:  # 운영진이 체크리스트를 지우면 그 글은 추적 중단
+                    log(f"{tid}: 체크리스트 메시지가 삭제됨 → 추적 중단")
+                    threads[tid] = {"off": True}
+                    changed = True
+                    break
+                contents[i] = msg.get("content")
+                counts = {r["emoji"]["name"]: r["count"] for r in msg.get("reactions", [])}
+                for x in (x for x in rec["items"] if x["m"] == i):
+                    em = LETTERS[x["s"]]
+                    key = f"{i}:{x['s']}"
+                    c = counts.get(em, 0)
+                    if c == 0 and not DRY:  # 누가 반응을 전부 지웠으면 봇 반응 다시 달기
+                        try:
+                            thread_call(tid, "PUT", f"/channels/{tid}/messages/{mid}/reactions/"
+                                        f"{urllib.parse.quote(em)}/@me")
+                        except RuntimeError as e:
+                            log(f"{tid}: 반응 다시 달기 실패 ({e})")
+                    # 개수가 그대로면 다시 조회하지 않음. 단 체크 안 된 글자에 다른 사람 반응이 있으면
+                    # (누가 빼고 글쓴이가 누르는 식으로 개수가 같아질 수 있어) 매번 다시 확인
+                    if rec["counts"].get(key) == c and not (c >= 2 and not x.get("t")):
+                        continue
+                    users = api("GET", f"/channels/{tid}/messages/{mid}/reactions/"
+                                f"{urllib.parse.quote(em)}?limit=100") or []
+                    ok = any(can_check(u, rec) for u in users)
+                    if ok and not x.get("t"):
+                        x["t"] = now
+                    elif not ok and x.get("t"):
+                        x["t"] = None
+                    rec["counts"][key] = c
+                    changed = True
+                if threads[tid].get("off"):
+                    break
+            if threads[tid].get("off"):
+                continue
+
+            # 본문 갱신
+            bodies = dist_render(rec)
+            for i, mid in enumerate(rec["msgs"]):
+                if contents.get(i) == bodies[i]:
+                    continue
+                log(f"{tid}: 체크리스트 갱신 {i + 1}/{len(bodies)}")
+                if not DRY:
+                    thread_call(tid, "PATCH", f"/channels/{tid}/messages/{mid}",
+                                {"content": bodies[i], "allowed_mentions": {"parse": []}})
+
+            complete = bool(rec["items"]) and all(x.get("t") for x in rec["items"])
+            if complete != bool(rec.get("complete")):
+                rec["complete"] = complete
+                rec["done_at"] = now if complete else None
+                changed = True
+                log(f"{tid}: 분배 {'완료' if complete else '완료 취소'}")
+            if complete != bool(rec.get("tagged")):  # 태그 변경이 실패했으면 다음 실행 때 다시 시도
+                if dist_tags(cfg, rec, tid, complete, forum_cache):
+                    rec["tagged"] = complete
+                changed = True
+            if rec.pop("err_warned", None):
+                changed = True
+        except TokenError:
+            raise
+        except Exception as e:  # 한 글이 실패해도 다른 글은 계속 (같은 글 오류 알림은 1번만)
+            log(f"{tid}: 분배 체크리스트 처리 실패 ({e})")
+            if not rec.get("err_warned"):
+                rec["err_warned"] = True
+                changed = True
+                try:
+                    notify(cfg, f"⚠️ <#{tid}> 분배 체크리스트 처리 실패: {str(e)[:300]}")
+                except Exception:
+                    pass
+    if changed:
+        save_state(st)
+    log(f"distribute 완료: 새 체크리스트 {posted}개, 추적 중 "
+        f"{sum(1 for r in threads.values() if r.get('items') and not r.get('off'))}개")
 
 
 def poll(cfg):
@@ -876,9 +1224,9 @@ def selftest(cfg):
 
 def main():
     from datetime import datetime, timezone
-    tasks = ("verify", "audit", "unpaid", "poll", "suggest", "remind", "check", "selftest", "auto")
+    tasks = ("verify", "audit", "distribute", "unpaid", "poll", "suggest", "remind", "check", "selftest", "auto")
     if len(sys.argv) < 2 or sys.argv[1] not in tasks:
-        sys.exit("사용법: python epilogue_bot.py verify|audit|unpaid|poll|suggest|remind|check|auto [config.json]")
+        sys.exit("사용법: python epilogue_bot.py verify|audit|distribute|unpaid|poll|suggest|remind|check|auto [config.json]")
     with open(sys.argv[2] if len(sys.argv) > 2 else "config.json", encoding="utf-8") as f:
         cfg = json.load(f)
     task = sys.argv[1]
@@ -912,6 +1260,8 @@ def main():
         run("verify", verify)
     if task in ("audit", "auto"):
         run("audit", audit)
+    if task in ("distribute", "auto"):
+        run("distribute", distribute)
     now = datetime.now(timezone.utc)
     today = now.strftime("%Y-%m-%d")
     st = load_state()
