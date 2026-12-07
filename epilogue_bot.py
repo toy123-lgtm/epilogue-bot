@@ -749,7 +749,7 @@ def backfill(cfg):
     distribute(cfg, st)  # 미리보기에선 저장이 안 되므로 등록한 state를 그대로 넘김
 
 
-def autoclose(cfg):
+def autoclose(cfg, force=False):
     """올라온 지 N일(기본 14) 지난 미지급/일부지급 글을 '완료' 태그로 바꾸고 안내 메시지를 남김.
     한 번 자동 완료한 글은 기록해 두어, 누가 다시 미지급으로 바꾸면 그대로 둠. 6시간에 1번만 확인."""
     ac = cfg.get("distribute", {})
@@ -759,7 +759,7 @@ def autoclose(cfg):
     st = load_state()
     d = st.setdefault("dist", {})
     now = time.time()
-    if now - d.get("autoclose_at", 0) < float(ac.get("auto_complete_every_hours", 6)) * 3600:
+    if not force and now - d.get("autoclose_at", 0) < float(ac.get("auto_complete_every_hours", 6)) * 3600:
         return
     g = cfg["guild_id"]
     kws = cfg["unpaid_tag_keywords"]
@@ -814,8 +814,10 @@ def autoclose(cfg):
     d["auto_closed"] = [x for x in closed if now * 1000 - snow_ms(x) < 180 * 86400000]
     if failed and not d.get("autoclose_warned"):
         d["autoclose_warned"] = True
-        notify(cfg, f"⚠️ 오래된 미지급 글 {failed}건을 자동 완료하지 못했어요. 에필로그 봇에 분배금 포럼의 "
-                    "**포스트 관리하기** 권한이 있는지 확인해 주세요.")
+        # state 저장이 실패해 기록이 사라져도 같은 경고는 하루 1번만 (채널에 최근 경고가 있으면 생략)
+        if DRY or not posted_recently(cfg, "autoclose_warn", hours=24):
+            notify(cfg, f"⚠️ 오래된 미지급 글 {failed}건을 자동 완료하지 못했어요. 에필로그 봇에 분배금 포럼의 "
+                        "**포스트 관리하기** 권한이 있는지 확인해 주세요.")
     elif not failed:
         d.pop("autoclose_warned", None)
     if len(events) + failed < limit:  # 다 처리했을 때만 6시간 쉼 (남았으면 다음 실행에 이어서)
@@ -1325,7 +1327,8 @@ def posted_recently(cfg, kind, hours=20):
         if kind == "poll":
             ch, hit = poll_channel(cfg), lambda m: bool(m.get("poll"))
         else:
-            mark = {"suggest": "**주말 혼테일 출발 제안**", "unpaid": "**분배금 미지급 현황**"}[kind]
+            mark = {"suggest": "**주말 혼테일 출발 제안**", "unpaid": "**분배금 미지급 현황**",
+                    "autoclose_warn": "자동 완료하지 못했어요"}[kind]
             ch, hit = cfg["report_channel_id"], lambda m: mark in (m.get("content") or "")
         me = api("GET", "/users/@me")["id"]
         cutoff = (time.time() - hours * 3600) * 1000
@@ -1429,8 +1432,8 @@ def main():
         run("audit", audit)
     if task in ("distribute", "auto"):
         run("distribute", distribute)
-    if task in ("autoclose", "auto"):
-        run("autoclose", autoclose)
+    if task in ("autoclose", "auto"):  # 직접 실행하면 6시간 대기 없이 바로 확인
+        run("autoclose", lambda c: autoclose(c, force=task == "autoclose"))
     now = datetime.now(timezone.utc)
     today = now.strftime("%Y-%m-%d")
     st = load_state()
