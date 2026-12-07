@@ -50,6 +50,7 @@
     "enabled": true,
     "done_tag_keyword": "완료",
     "keep_done_days": 3,
+    "auto_complete_days": 14,
     "max_age_days": 30
   },
   "report_channel_id": "1504499635115528332",

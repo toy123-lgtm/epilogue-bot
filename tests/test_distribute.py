@@ -69,6 +69,9 @@ class FakeDiscord:
         m = re.fullmatch(r"/channels/(\d+)/messages", path)
         if m and method == "GET":
             return [dict(v) for (ch, _), v in self.msgs.items() if ch == m[1]][::-1]
+        m = re.fullmatch(r"/channels/(\d+)/threads/archived/public", path)
+        if m:
+            return {"threads": [t for t in self.threads.values() if t["archived"] and t["parent_id"] == m[1]]}
         m = re.fullmatch(r"/guilds/1/threads/active", path)
         if m:
             return {"threads": [t for t in self.threads.values() if not t["archived"]]}
@@ -123,7 +126,7 @@ class FakeDiscord:
         raise AssertionError(f"unexpected {method} {path}")
 
 
-class DistributeTest(unittest.TestCase):
+class Base(unittest.TestCase):
     def setUp(self):
         self.d = FakeDiscord()
         self.notes = []
@@ -158,6 +161,9 @@ class DistributeTest(unittest.TestCase):
     def body(self, tid, i=0):
         return self.d.msgs[(tid, self.checklist(tid, i))]["content"]
 
+
+
+class DistributeTest(Base):
     def test_old_posts_ignored(self):
         self.d.post([user("20")], ago=3600_000)
         bot.distribute(self.cfg)
@@ -316,6 +322,52 @@ class DistributeTest(unittest.TestCase):
         n = len(self.d.calls)
         bot.distribute(self.cfg)
         self.assertFalse(any(m == "POST" for m, _ in self.d.calls[n:]))
+
+
+class AutoCloseTest(Base):
+    DAY = 86400_000
+
+    def posts_in(self, tid):
+        return [v["content"] for (ch, mid), v in self.d.msgs.items() if ch == tid and mid != tid]
+
+    def test_old_unpaid_closed_once(self):
+        old = self.d.post([], ago=15 * self.DAY, tags=(TAG_PART, TAG_ZAK))
+        old_arch = self.d.post([], ago=40 * self.DAY)
+        self.d.threads[old_arch]["archived"] = True
+        young = self.d.post([], ago=13 * self.DAY)
+        paid = self.d.post([], ago=20 * self.DAY, tags=(TAG_DONE,))
+        bot.autoclose(self.cfg)
+        self.assertEqual(self.d.threads[old]["applied_tags"], [TAG_DONE, TAG_ZAK])
+        self.assertEqual(self.d.threads[old_arch]["applied_tags"], [TAG_DONE])
+        self.assertIn("자동으로 완료", self.posts_in(old)[0])
+        self.assertEqual(self.posts_in(old_arch)[0].count("자동으로 완료"), 1)
+        self.assertEqual(self.d.threads[young]["applied_tags"], [TAG_UNPAID])
+        self.assertEqual(self.posts_in(young) + self.posts_in(paid), [])
+        self.assertTrue(any("자동 완료" in n and "2건" in n for n in self.notes))
+
+        # 6시간 안엔 다시 안 봄, 누가 다시 미지급으로 바꿔도 재처리 안 함
+        self.d.threads[old]["applied_tags"] = [TAG_UNPAID]
+        bot.autoclose(self.cfg)
+        with open(self.state, encoding="utf-8") as f:
+            st = json.load(f)
+        st["dist"]["autoclose_at"] = 0
+        with open(self.state, "w", encoding="utf-8") as f:
+            json.dump(st, f)
+        bot.autoclose(self.cfg)
+        self.assertEqual(self.d.threads[old]["applied_tags"], [TAG_UNPAID])
+        self.assertEqual(len(self.posts_in(old)), 1)
+
+    def test_tracked_checklist_stops_when_auto_closed(self):
+        with open(self.state, encoding="utf-8") as f:
+            st = json.load(f)
+        st["dist"]["since"] -= 20 * self.DAY
+        with open(self.state, "w", encoding="utf-8") as f:
+            json.dump(st, f)
+        tid = self.d.post([user("20")], ago=15 * self.DAY)
+        bot.distribute(self.cfg)
+        bot.autoclose(self.cfg)
+        self.assertTrue(self.st()[tid]["off"])
+        self.assertEqual(self.d.threads[tid]["applied_tags"], [TAG_DONE])
 
 
 if __name__ == "__main__":

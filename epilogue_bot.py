@@ -5,6 +5,7 @@
   verify = 가입-인증 글의 운영진 반응(✅/🎫)을 보고 역할 지급
   audit  = 감사 로그에서 수동 역할 변경(길드원/손님)을 찾아 로그 채널에 기록
   distribute = 분배금 포럼 새 글의 멘션 대상자별 체크리스트(반응으로 체크, 전원 완료 시 '완료' 태그) (auto에 포함)
+  autoclose = 올라온 지 14일 지난 미지급/일부지급 글을 완료 태그로 바꾸고 안내 (auto에 포함, 6시간마다)
   unpaid = 분배금 포럼의 미지급 글 목록 게시
   poll   = 일정-신청 채널에 이번 주말(금/토/일) 혼테일 참여 가능 시간 투표 게시
   suggest= 최근 투표를 집계해 출발 가능 시간대를 운영진 채널에 제안 (목 17:00 KST 자동)
@@ -666,6 +667,84 @@ def distribute(cfg):
         f"{sum(1 for r in threads.values() if r.get('items') and not r.get('off'))}개")
 
 
+def autoclose(cfg):
+    """올라온 지 N일(기본 14) 지난 미지급/일부지급 글을 '완료' 태그로 바꾸고 안내 메시지를 남김.
+    한 번 자동 완료한 글은 기록해 두어, 누가 다시 미지급으로 바꾸면 그대로 둠. 6시간에 1번만 확인."""
+    ac = cfg.get("distribute", {})
+    days = float(ac.get("auto_complete_days", 14))
+    if not days:
+        return
+    st = load_state()
+    d = st.setdefault("dist", {})
+    now = time.time()
+    if now - d.get("autoclose_at", 0) < float(ac.get("auto_complete_every_hours", 6)) * 3600:
+        return
+    g = cfg["guild_id"]
+    kws = cfg["unpaid_tag_keywords"]
+    done_kw = ac.get("done_tag_keyword", "완료")
+    closed = d.setdefault("auto_closed", [])
+    limit = int(ac.get("auto_complete_per_run", 10))  # 한 번에 너무 많이 올리지 않게
+    active = (api("GET", f"/guilds/{g}/threads/active") or {}).get("threads", [])
+    events, failed = [], 0
+    for fid in ac.get("forum_channel_ids") or cfg["forum_channel_ids"]:
+        forum = api("GET", f"/channels/{fid}")
+        if not forum:
+            continue
+        tags = forum.get("available_tags", [])
+        unpaid_ids = {t["id"] for t in tags if any(k in t["name"] for k in kws)}
+        done_tag = next((t["id"] for t in tags if done_kw in t["name"] and t["id"] not in unpaid_ids), None)
+        threads = [t for t in active if t.get("parent_id") == fid]
+        threads += (api("GET", f"/channels/{fid}/threads/archived/public?limit=100") or {}).get("threads", [])
+        for t in threads:
+            tid = t["id"]
+            if tid in closed or not unpaid_ids & set(t.get("applied_tags", [])):
+                continue
+            age = (now * 1000 - snow_ms(tid)) / 86400000
+            if age < days:
+                continue
+            if not done_tag:
+                log(f"{forum['name']}: '{done_kw}' 태그가 없어 자동 완료 생략")
+                break
+            if len(events) + failed >= limit:
+                break
+            if t.get("thread_metadata", {}).get("locked"):
+                continue
+            new = [done_tag] + [x for x in t.get("applied_tags", []) if x not in unpaid_ids and x != done_tag]
+            log(f"{tid}: {age:.0f}일 지난 미지급 글 → 자동 완료")
+            if DRY:
+                events.append(tid)
+                continue
+            try:
+                thread_call(tid, "PATCH", f"/channels/{tid}", {"applied_tags": new[:5]})
+                thread_call(tid, "POST", f"/channels/{tid}/messages", {
+                    "content": f"⏰ 글이 올라온 지 {days:g}일이 지나 **자동으로 완료** 처리했어요. "
+                               "아직 못 받은 분이 있으면 태그를 다시 미지급으로 바꿔 주세요 (다시 자동 완료하지 않아요).",
+                    "allowed_mentions": {"parse": []}})
+            except RuntimeError as e:
+                failed += 1
+                log(f"{tid}: 자동 완료 실패 ({e})")
+                continue
+            closed.append(tid)
+            events.append(tid)
+            if tid in d.get("threads", {}):  # 체크리스트를 추적 중이던 글이면 추적 종료
+                d["threads"][tid] = {"off": True}
+    # 너무 오래된 기록 정리 (보관 글 목록 조회 범위를 넘어선 글)
+    d["auto_closed"] = [x for x in closed if now * 1000 - snow_ms(x) < 180 * 86400000]
+    if failed and not d.get("autoclose_warned"):
+        d["autoclose_warned"] = True
+        notify(cfg, f"⚠️ 오래된 미지급 글 {failed}건을 자동 완료하지 못했어요. 에필로그 봇에 분배금 포럼의 "
+                    "**포스트 관리하기** 권한이 있는지 확인해 주세요.")
+    elif not failed:
+        d.pop("autoclose_warned", None)
+    if len(events) + failed < limit:  # 다 처리했을 때만 6시간 쉼 (남았으면 다음 실행에 이어서)
+        d["autoclose_at"] = now
+    log(f"autoclose 완료: {len(events)}건 자동 완료")
+    if events and not DRY:
+        notify(cfg, f"⏰ **오래된 미지급 글 자동 완료** ({days:g}일 경과, {len(events)}건)\n"
+                    + "\n".join(f"- <#{x}>" for x in events))
+    save_state(st)
+
+
 def poll(cfg):
     """일정-신청 채널에 이번 주말(금/토/일) 혼테일 참여 가능 시간대 투표를 게시."""
     from datetime import datetime, timedelta, timezone
@@ -1224,7 +1303,7 @@ def selftest(cfg):
 
 def main():
     from datetime import datetime, timezone
-    tasks = ("verify", "audit", "distribute", "unpaid", "poll", "suggest", "remind", "check", "selftest", "auto")
+    tasks = ("verify", "audit", "distribute", "autoclose", "unpaid", "poll", "suggest", "remind", "check", "selftest", "auto")
     if len(sys.argv) < 2 or sys.argv[1] not in tasks:
         sys.exit("사용법: python epilogue_bot.py verify|audit|distribute|unpaid|poll|suggest|remind|check|auto [config.json]")
     with open(sys.argv[2] if len(sys.argv) > 2 else "config.json", encoding="utf-8") as f:
@@ -1262,6 +1341,8 @@ def main():
         run("audit", audit)
     if task in ("distribute", "auto"):
         run("distribute", distribute)
+    if task in ("autoclose", "auto"):
+        run("autoclose", autoclose)
     now = datetime.now(timezone.utc)
     today = now.strftime("%Y-%m-%d")
     st = load_state()
