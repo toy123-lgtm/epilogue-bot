@@ -8,9 +8,9 @@ on:
         type: boolean
         default: false
       task:
-        description: "실행할 작업 (auto = 평소 동작, check = 투표 채널 권한 점검, suggest = 출발 시간대 제안, remind = 출발 리마인드만, selftest = 시트·고장 알림 연결 시험, distcheck = 분배금 포럼 권한 점검, backfill = 기존 미지급 글에 분배 체크리스트 달기)"
+        description: "실행할 작업 (auto = 평소 동작, check = 투표 채널 권한 점검, suggest = 출발 시간대 제안, remind = 출발 리마인드만, selftest = 시트·고장 알림 연결 시험, distcheck = 분배금 포럼 권한 점검, backfill = 기존 미지급 글에 분배 체크리스트 달기, autoclose = 2주 지난 미지급 글 자동 완료 바로 실행)"
         type: choice
-        options: [auto, check, suggest, remind, selftest, distcheck, backfill]
+        options: [auto, check, suggest, remind, selftest, distcheck, backfill, autoclose]
         default: auto
   schedule:
     - cron: "17 * * * *"   # 백업용: 외부 스케줄러(cron-job.org)가 멈춰도 매시간 실행
@@ -30,6 +30,9 @@ jobs:
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 실행 예약 시점이 아니라 지금 최신 커밋을 받음 (앞 실행이 저장한 state와 충돌해 기록이 사라지는 것 방지)
+          ref: ${{ github.ref_name }}
 
       - uses: actions/setup-python@v5
         with:
@@ -51,6 +54,6 @@ jobs:
             git config user.name "epilogue-bot"
             git config user.email "epilogue-bot@users.noreply.github.com"
             git commit -m "state 갱신"
-            git pull --rebase -q || true
+            git pull --rebase -q || { git rebase --abort; git pull --rebase -X theirs -q; }
             git push
           fi
