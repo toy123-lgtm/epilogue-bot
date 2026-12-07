@@ -78,7 +78,7 @@ class FakeDiscord:
         m = re.fullmatch(r"/guilds/1/members/(\d+)", path)
         if m:
             r = self.members.get(m[1])
-            return None if r is None else {"roles": r, "user": user(m[1])}
+            return None if r is None else {"roles": r, "user": user(m[1]), "nick": f"닉{m[1]}/비숍/120"}
         m = re.fullmatch(r"/channels/(\d+)", path)
         if m:
             if m[1] == FORUM:
@@ -94,7 +94,8 @@ class FakeDiscord:
             if self.threads[m[1]]["archived"]:
                 raise RuntimeError("POST -> 400 b'{\"code\": 50083}'")
             mid = self.new_id()
-            self.msgs[(m[1], mid)] = {"id": mid, "author": user(BOT, True), "content": body["content"]}
+            self.msgs[(m[1], mid)] = {"id": mid, "author": user(BOT, True), "content": body["content"],
+                                      "components": body.get("components")}
             assert body["allowed_mentions"] == {"parse": []}
             return self.msgs[(m[1], mid)]
         m = re.fullmatch(r"/channels/(\d+)/messages/(\d+)", path)
@@ -106,6 +107,7 @@ class FakeDiscord:
                 if self.threads[m[1]]["archived"]:
                     raise RuntimeError("PATCH -> 400 b'{\"code\": 50083}'")
                 msg["content"] = body["content"]
+                msg["components"] = body.get("components")
             out = dict(msg)
             out["reactions"] = [{"emoji": {"name": e}, "count": len(us), "me": BOT in us}
                                 for e, us in self.reacts.get((m[1], m[2]), {}).items() if us]
@@ -388,3 +390,42 @@ class BackfillTest(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ButtonTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.cfg["distribute"] = {"buttons": True}
+
+    def labels(self, tid):
+        comps = self.d.msgs[(tid, self.checklist(tid))]["components"]
+        return [(b["label"], b["style"]) for row in comps for b in row["components"]]
+
+    def test_button_flow(self):
+        tid = self.d.post([user("20"), user("21")])
+        bot.distribute(self.cfg)
+        mid = self.checklist(tid)
+        self.assertNotIn((tid, mid), self.d.reacts)  # 반응 안 닮
+        self.assertEqual(self.labels(tid), [("닉20 보냄", 2), ("닉21 보냄", 2)])
+        self.assertNotIn("🇦", self.body(tid))
+
+        self.assertEqual(bot.dist_toggle(self.cfg, tid, mid, 0, RANDO, [])[0], False)
+        self.assertEqual(bot.dist_toggle(self.cfg, tid, mid, 0, AUTHOR, []), (True, None))
+        self.assertIn("(1/2 완료)", self.body(tid))
+        self.assertEqual(self.labels(tid)[0], ("✅ 닉20", 3))
+        self.assertIn("못 받은 분배금** (1건)", bot.my_unpaid("21"))
+        self.assertIn("<@21>", bot.my_unpaid(AUTHOR))
+        self.assertNotIn("못 받은", bot.my_unpaid("20"))
+
+        bot.dist_toggle(self.cfg, tid, mid, 1, RANDO, ["staff"])
+        self.assertIn("✅ **분배 완료** (2/2)", self.body(tid))
+        self.assertEqual(self.d.threads[tid]["applied_tags"], [TAG_DONE])
+        self.assertIn("남은 분배금이 없어요", bot.my_unpaid("21"))
+
+        # 주기 실행이 버튼 상태를 되돌리지 않음
+        bot.distribute(self.cfg)
+        self.assertIn("(2/2)", self.body(tid))
+
+        bot.dist_toggle(self.cfg, tid, mid, 1, AUTHOR, [])  # 다시 누르면 취소
+        self.assertIn("(1/2 완료)", self.body(tid))
+        self.assertEqual(self.d.threads[tid]["applied_tags"], [TAG_UNPAID])

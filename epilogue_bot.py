@@ -327,6 +327,10 @@ DIST_FOOTER = ("-# 분배금을 보낸 뒤 그 사람 앞 글자(🇦🇧…) �
                "글쓴이·운영진만 체크되고, 잘못 눌렀으면 반응을 빼면 돼요.")
 
 
+DIST_FOOTER_BTN = ("-# 분배금을 보낸 뒤 그 사람 버튼을 누르면 바로 ✅로 바뀌어요. "
+                   "글쓴이·운영진만 누를 수 있고, 잘못 눌렀으면 한 번 더 누르면 취소돼요.")
+
+
 def kst_str(ms):
     from datetime import datetime, timedelta, timezone
     t = datetime.fromtimestamp(ms / 1000, timezone(timedelta(hours=9)))
@@ -370,13 +374,109 @@ def dist_render(rec):
         mine = sorted((x for x in items if x["m"] == i), key=lambda x: x["s"])
         for x in mine:
             mark = f"✅ <@{x['u']}> ({kst_str(x['t'])})" if x.get("t") else f"⬜ <@{x['u']}>"
-            lines.append(f"{LETTERS[x['s']]} {mark}")
+            lines.append(mark if rec.get("btn") else f"{LETTERS[x['s']]} {mark}")
         if not mine:
             lines.append("(이 메시지의 대상은 원글 수정으로 빠졌어요)")
         if done < total:
-            lines += ["", DIST_FOOTER]
+            lines += ["", DIST_FOOTER_BTN if rec.get("btn") else DIST_FOOTER]
         out.append("\n".join(lines)[:1990])
     return out
+
+
+def dist_components(rec, i):
+    """버튼 방식 체크리스트의 버튼 줄 (한 줄 5개, 최대 4줄 = 20명)."""
+    mine = sorted((x for x in rec["items"] if x["m"] == i), key=lambda x: x["s"])
+    rows = []
+    for k in range(0, len(mine), 5):
+        rows.append({"type": 1, "components": [{
+            "type": 2, "custom_id": f"dist:{x['s']}",
+            "style": 3 if x.get("t") else 2,
+            "label": ((f"✅ {x.get('n') or '?'}") if x.get("t") else f"{x.get('n') or '?'} 보냄")[:80],
+        } for x in mine[k:k + 5]]})
+    return rows
+
+
+def dist_body(rec, i, bodies=None):
+    body = {"content": (bodies or dist_render(rec))[i], "allowed_mentions": {"parse": []}}
+    if rec.get("btn"):
+        body["components"] = dist_components(rec, i)
+    return body
+
+
+def dist_names(cfg, rec):
+    """버튼에 쓸 서버 닉네임 (아이디/직업/레벨 형식이면 아이디만)."""
+    for x in rec["items"]:
+        if x.get("n"):
+            continue
+        m = api("GET", f"/guilds/{cfg['guild_id']}/members/{x['u']}") or {}
+        u = m.get("user") or {}
+        name = m.get("nick") or u.get("global_name") or u.get("username") or "?"
+        x["n"] = name.split("/")[0].strip() or name
+
+
+def dist_finish(cfg, rec, tid, now, forum_cache):
+    """전원 체크 여부에 따라 완료 기록과 태그 갱신. 바뀐 게 있으면 True."""
+    changed = False
+    complete = bool(rec["items"]) and all(x.get("t") for x in rec["items"])
+    if complete != bool(rec.get("complete")):
+        rec["complete"] = complete
+        rec["done_at"] = now if complete else None
+        changed = True
+        log(f"{tid}: 분배 {'완료' if complete else '완료 취소'}")
+    if complete != bool(rec.get("tagged")):  # 태그 변경이 실패했으면 다음 실행 때 다시 시도
+        if dist_tags(cfg, rec, tid, complete, forum_cache):
+            rec["tagged"] = complete
+        changed = True
+    return changed
+
+
+def dist_toggle(cfg, tid, mid, slot, uid, role_ids):
+    """체크리스트 버튼 눌림 처리 (상시 봇에서 호출). (성공 여부, 누른 사람에게만 보일 안내) 반환."""
+    st = load_state()
+    rec = st.get("dist", {}).get("threads", {}).get(tid)
+    if not rec or rec.get("off") or not rec.get("items") or mid not in rec.get("msgs", []):
+        return False, "이 체크리스트는 이제 추적하지 않아요. 포럼 글 태그를 직접 바꿔 주세요."
+    if uid != rec["author"] and not set(cfg["staff_role_ids"]) & set(role_ids):
+        return False, "글쓴이·운영진만 체크할 수 있어요."
+    i = rec["msgs"].index(mid)
+    x = next((x for x in rec["items"] if x["m"] == i and x["s"] == slot), None)
+    if not x:
+        return False, "원글 수정으로 대상에서 빠진 사람이에요."
+    now = int(time.time() * 1000)
+    x["t"] = None if x.get("t") else now
+    log(f"{tid}: 버튼 체크 {'완료' if x['t'] else '취소'}")
+    if DRY:
+        return True, None
+    save_state(st)
+    bodies = dist_render(rec)
+    for j, m in enumerate(rec["msgs"]):  # 완료 개수가 모든 메시지 머리말에 있으므로 전부 갱신
+        if m:
+            thread_call(tid, "PATCH", f"/channels/{tid}/messages/{m}", dist_body(rec, j, bodies))
+    if dist_finish(cfg, rec, tid, now, {}):
+        save_state(st)
+    return True, None
+
+
+def my_unpaid(uid):
+    """/미지급: 누른 사람이 받을(체크 안 된) 분배금과 보낼 분배금 목록."""
+    threads = load_state().get("dist", {}).get("threads", {})
+    recv, send = [], []
+    for tid, rec in sorted(threads.items(), key=lambda kv: int(kv[0])):
+        if rec.get("off") or rec.get("complete") or not rec.get("items"):
+            continue
+        left = [x["u"] for x in rec["items"] if not x.get("t")]
+        if uid in left:
+            recv.append(f"- <#{tid}> (보낼 사람 <@{rec['author']}>)")
+        if rec["author"] == uid and left:
+            send.append(f"- <#{tid}>: " + ", ".join(f"<@{u}>" for u in left))
+    if not recv and not send:
+        return "🟢 지금 남은 분배금이 없어요. (봇이 추적 중인 최근 30일 글 기준)"
+    out = []
+    if recv:
+        out.append(f"📥 **아직 못 받은 분배금** ({len(recv)}건)\n" + "\n".join(recv))
+    if send:
+        out.append(f"📤 **아직 안 보낸 분배금** ({len(send)}건)\n" + "\n".join(send))
+    return "\n\n".join(out)[:1990]
 
 
 def dist_place(rec, uid):
@@ -540,6 +640,8 @@ def distribute(cfg, st=None):
                 rec = threads[tid] = {"forum": rec["forum"], "author": starter["author"]["id"],
                                       "edited": edited, "msgs": [], "next": [], "items": [],
                                       "counts": {}}
+                if dc.get("buttons"):
+                    rec["btn"] = True
                 for uid in ids:
                     dist_place(rec, uid)
                 for i, mid in enumerate(existing_checklists(tid)[:len(rec["msgs"])]):
@@ -553,7 +655,7 @@ def distribute(cfg, st=None):
                 for x in gone:  # 빠진 사람: 봇 반응도 제거
                     rec["items"].remove(x)
                     mid = rec["msgs"][x["m"]]
-                    if mid and not DRY:
+                    if mid and not DRY and not rec.get("btn"):
                         try:
                             thread_call(tid, "DELETE", f"/channels/{tid}/messages/{mid}/reactions/"
                                         f"{urllib.parse.quote(LETTERS[x['s']])}/@me")
@@ -567,6 +669,8 @@ def distribute(cfg, st=None):
                 log(f"{tid}: 원글 수정 반영 (추가 {len([u for u in ids if u not in have])}, 제외 {len(gone)})")
 
             # 새로 필요한 체크리스트 메시지 게시
+            if rec.get("btn"):
+                dist_names(cfg, rec)
             bodies = dist_render(rec)
             for i, mid in enumerate(rec["msgs"]):
                 if mid:
@@ -576,12 +680,11 @@ def distribute(cfg, st=None):
                 if DRY:
                     rec["msgs"][i] = f"dry{i}"
                     continue
-                msg = thread_call(tid, "POST", f"/channels/{tid}/messages",
-                                  {"content": bodies[i], "allowed_mentions": {"parse": []}})
+                msg = thread_call(tid, "POST", f"/channels/{tid}/messages", dist_body(rec, i, bodies))
                 rec["msgs"][i] = msg["id"]
                 posted += 1
                 save_state(st)  # 반응 다는 중 실패해도 같은 글을 또 올리지 않게 먼저 저장
-                for s in slots:
+                for s in (() if rec.get("btn") else slots):
                     thread_call(tid, "PUT", f"/channels/{tid}/messages/{msg['id']}/reactions/"
                                 f"{urllib.parse.quote(LETTERS[s])}/@me")
                     rec["counts"][f"{i}:{s}"] = 1  # 봇 반응 1개 = 아직 아무도 안 누름 (조회 생략용)
@@ -602,7 +705,7 @@ def distribute(cfg, st=None):
                     break
                 contents[i] = msg.get("content")
                 counts = {r["emoji"]["name"]: r["count"] for r in msg.get("reactions", [])}
-                for x in (x for x in rec["items"] if x["m"] == i):
+                for x in (x for x in rec["items"] if x["m"] == i and not rec.get("btn")):
                     em = LETTERS[x["s"]]
                     key = f"{i}:{x['s']}"
                     c = counts.get(em, 0)
@@ -637,18 +740,9 @@ def distribute(cfg, st=None):
                     continue
                 log(f"{tid}: 체크리스트 갱신 {i + 1}/{len(bodies)}")
                 if not DRY:
-                    thread_call(tid, "PATCH", f"/channels/{tid}/messages/{mid}",
-                                {"content": bodies[i], "allowed_mentions": {"parse": []}})
+                    thread_call(tid, "PATCH", f"/channels/{tid}/messages/{mid}", dist_body(rec, i, bodies))
 
-            complete = bool(rec["items"]) and all(x.get("t") for x in rec["items"])
-            if complete != bool(rec.get("complete")):
-                rec["complete"] = complete
-                rec["done_at"] = now if complete else None
-                changed = True
-                log(f"{tid}: 분배 {'완료' if complete else '완료 취소'}")
-            if complete != bool(rec.get("tagged")):  # 태그 변경이 실패했으면 다음 실행 때 다시 시도
-                if dist_tags(cfg, rec, tid, complete, forum_cache):
-                    rec["tagged"] = complete
+            if dist_finish(cfg, rec, tid, now, forum_cache):
                 changed = True
             if rec.pop("err_warned", None):
                 changed = True
@@ -1393,7 +1487,12 @@ def main():
         sys.exit("사용법: python epilogue_bot.py verify|audit|distribute|unpaid|poll|suggest|remind|check|auto [config.json]")
     with open(sys.argv[2] if len(sys.argv) > 2 else "config.json", encoding="utf-8") as f:
         cfg = json.load(f)
-    task = sys.argv[1]
+    run_task(cfg, sys.argv[1])
+
+
+def run_task(cfg, task):
+    """작업 하나 실행 (GitHub Actions 1회 실행과 상시 봇의 주기 실행이 함께 씀)."""
+    from datetime import datetime, timezone
     errors = []
 
     def run(name, fn):
