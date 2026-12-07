@@ -1,0 +1,16 @@
+[Unit]
+Description=에필로그 디스코드 봇 (상시 실행)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/epilogue-bot
+EnvironmentFile=/etc/epilogue-bot.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/ubuntu/epilogue-bot/.venv/bin/python epilogue_live.py epilogue_config.json
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

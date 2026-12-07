@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# 오라클 우분투 서버에서 1회 실행: bash deploy/setup.sh
+# 토큰 등 비밀값은 /etc/epilogue-bot.env (root만 읽기)에 따로 넣음. 저장소에는 절대 넣지 않음.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+sudo apt-get update -y
+sudo apt-get install -y python3-venv git
+python3 -m venv .venv
+.venv/bin/pip install -q -r requirements.txt
+sudo mkdir -p /var/lib/epilogue-bot
+sudo chown ubuntu:ubuntu /var/lib/epilogue-bot
+[ -f /var/lib/epilogue-bot/state.json ] || cp epilogue_state.json /var/lib/epilogue-bot/state.json
+if [ ! -f /etc/epilogue-bot.env ]; then
+  sudo install -m 600 -o root -g root /dev/null /etc/epilogue-bot.env
+  printf 'DRY_RUN=false\nEPILOGUE_STATE=/var/lib/epilogue-bot/state.json\nDISCORD_TOKEN=\nALERT_WEBHOOK=\nSHEET_WEBHOOK=\n' \
+    | sudo tee /etc/epilogue-bot.env >/dev/null
+  echo "→ sudo nano /etc/epilogue-bot.env 로 토큰·웹훅을 넣어 주세요"
+fi
+sudo cp deploy/epilogue-bot.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable epilogue-bot
+echo "완료. 비밀값 입력 후: sudo systemctl restart epilogue-bot && journalctl -u epilogue-bot -f"
