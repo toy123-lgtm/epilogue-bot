@@ -247,6 +247,9 @@
         }
       }
     },
-    "since": 1796651274913
+    "since": 1796651274913,
+    "auto_closed": [],
+    "autoclose_warned": true,
+    "autoclose_at": 1796651380.6181395
   }
 }
