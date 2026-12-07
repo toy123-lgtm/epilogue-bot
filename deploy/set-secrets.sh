@@ -3,7 +3,7 @@
 set -euo pipefail
 F=/etc/epilogue-bot.env
 get() { sudo grep -m1 "^$1=" "$F" 2>/dev/null | cut -d= -f2- || true; }
-ask() { local v; read -r ${SHOW:+} ${SHOW:--s} -p "$2 (건너뛰려면 Enter): " v; echo; v="${v//[[:space:]]/}"; v="${v#\"}"; v="${v%\"}"; echo "${v:-$(get "$1")}"; }
+ask() { local v; if [ -n "${SHOW:-}" ]; then read -r -p "$2 (건너뛰려면 Enter): " v; else read -r -s -p "$2 (건너뛰려면 Enter): " v; echo; fi; v="${v//[[:space:]]/}"; v="${v#\"}"; v="${v%\"}"; echo "${v:-$(get "$1")}"; }
 TOKEN=$(ask DISCORD_TOKEN "디스코드 봇 토큰 붙여넣기")
 ALERT=$(ask ALERT_WEBHOOK "고장 알림 웹훅 주소")
 SHEET=$(ask SHEET_WEBHOOK "출석 시트 웹 앱 주소")
