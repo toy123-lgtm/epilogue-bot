@@ -265,7 +265,7 @@ class DistributeTest(Base):
         self.d.react(tid, self.checklist(tid), "🇦", AUTHOR)
         bot.distribute(self.cfg)
         bot.distribute(self.cfg)
-        self.assertEqual(len([n for n in self.notes if "스레드 관리하기" in n]), 1)  # 경고는 1번만
+        self.assertEqual(len([n for n in self.notes if "포스트 관리하기" in n]), 1)  # 경고는 1번만
         bot.api = self.d  # 권한 켬
         bot.distribute(self.cfg)
         self.assertEqual(self.d.threads[tid]["applied_tags"], [TAG_DONE, TAG_ZAK])

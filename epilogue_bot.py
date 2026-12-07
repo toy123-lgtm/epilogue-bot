@@ -433,7 +433,7 @@ def dist_tags(cfg, rec, tid, complete, forum_cache):
         if not rec.get("tag_warned"):
             rec["tag_warned"] = True
             notify(cfg, f"⚠️ <#{tid}> 분배 완료 태그를 못 바꿨어요. 에필로그 봇 역할에 "
-                        "**스레드 관리하기** 권한이 있는지 확인해 주세요. (권한을 켜면 자동으로 다시 시도해요)")
+                        "**포스트 관리하기** 권한이 있는지 확인해 주세요. (권한을 켜면 자동으로 다시 시도해요)")
         return False
     if complete:
         rec["removed_tags"] = removed
