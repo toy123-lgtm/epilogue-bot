@@ -370,5 +370,21 @@ class AutoCloseTest(Base):
         self.assertEqual(self.d.threads[tid]["applied_tags"], [TAG_DONE])
 
 
+class BackfillTest(Base):
+    def test_backfill_only_young_unpaid(self):
+        young = self.d.post([user("20")], ago=5 * 86400_000)
+        arch = self.d.post([user("21")], ago=3 * 86400_000, tags=(TAG_PART,))
+        self.d.threads[arch]["archived"] = True
+        paid = self.d.post([user("20")], ago=5 * 86400_000, tags=(TAG_DONE,))
+        old = self.d.post([user("20")], ago=20 * 86400_000)
+        bot.backfill(self.cfg)
+        self.assertIn("(0/1 완료)", self.body(young))
+        self.assertIn("(0/1 완료)", self.body(arch))  # 보관된 글도 풀어서 게시
+        for t in (paid, old):
+            self.assertNotIn(t, self.st())
+        bot.backfill(self.cfg)  # 두 번 돌려도 중복 게시 없음
+        self.assertEqual(sum(1 for (ch, mid) in self.d.msgs if ch != mid), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

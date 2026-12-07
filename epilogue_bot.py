@@ -6,6 +6,8 @@
   audit  = 감사 로그에서 수동 역할 변경(길드원/손님)을 찾아 로그 채널에 기록
   distribute = 분배금 포럼 새 글의 멘션 대상자별 체크리스트(반응으로 체크, 전원 완료 시 '완료' 태그) (auto에 포함)
   autoclose = 올라온 지 14일 지난 미지급/일부지급 글을 완료 태그로 바꾸고 안내 (auto에 포함, 6시간마다)
+  distcheck = 분배금 포럼의 봇 권한·완료 태그 점검 (읽기만 함)
+  backfill = 이미 올라와 있는 미지급 글(14일 이내)에도 체크리스트 달기 (1회성)
   unpaid = 분배금 포럼의 미지급 글 목록 게시
   poll   = 일정-신청 채널에 이번 주말(금/토/일) 혼테일 참여 가능 시간 투표 게시
   suggest= 최근 투표를 집계해 출발 가능 시간대를 운영진 채널에 제안 (목 17:00 KST 자동)
@@ -441,7 +443,7 @@ def dist_tags(cfg, rec, tid, complete, forum_cache):
     return True
 
 
-def distribute(cfg):
+def distribute(cfg, st=None):
     """분배금 포럼 새 글에 멘션된 사람별 체크리스트를 달고, 글쓴이(또는 운영진)의 반응으로 완료 체크.
     봇이 상시 접속이 아니라 2분마다 실행되므로 버튼 대신 반응(🇦🇧…)을 씀."""
     dc = cfg.get("distribute", {})
@@ -455,7 +457,7 @@ def distribute(cfg):
     recheck = float(dc.get("recheck_hours", 24)) * 3600000
     keep_done = float(dc.get("keep_done_days", 3)) * 86400000
 
-    st = load_state()
+    st = st if st is not None else load_state()
     d = st.setdefault("dist", {})
     changed = False
     if "since" not in d:
@@ -665,6 +667,86 @@ def distribute(cfg):
         save_state(st)
     log(f"distribute 완료: 새 체크리스트 {posted}개, 추적 중 "
         f"{sum(1 for r in threads.values() if r.get('items') and not r.get('off'))}개")
+
+
+def channel_perms(g, ch, roles, me, member):
+    """봇의 채널 실효 권한 (서버 역할 + 채널 덮어쓰기). 관리자면 전부 허용."""
+    perms = int(roles[g]["permissions"])
+    for rid in member["roles"]:
+        perms |= int(roles[rid]["permissions"])
+    if perms & (1 << 3):
+        return -1
+    ow = {o["id"]: o for o in ch.get("permission_overwrites", [])}
+    if g in ow:
+        perms = (perms & ~int(ow[g]["deny"])) | int(ow[g]["allow"])
+    a = d = 0
+    for rid in member["roles"]:
+        if rid in ow:
+            a |= int(ow[rid]["allow"])
+            d |= int(ow[rid]["deny"])
+    perms = (perms & ~d) | a
+    if me in ow:
+        perms = (perms & ~int(ow[me]["deny"])) | int(ow[me]["allow"])
+    return perms
+
+
+def distcheck(cfg):
+    """분배금 포럼마다 봇 권한과 완료 태그를 점검 (읽기만 함)."""
+    g = cfg["guild_id"]
+    roles = {r["id"]: r for r in api("GET", f"/guilds/{g}/roles") or []}
+    me = api("GET", "/users/@me")["id"]
+    member = api("GET", f"/guilds/{g}/members/{me}")
+    ac = cfg.get("distribute", {})
+    kws = cfg["unpaid_tag_keywords"]
+    done_kw = ac.get("done_tag_keyword", "완료")
+    need = (("채널 보기", 10), ("메시지 기록 보기", 16), ("포스트에서 메시지 보내기", 38),
+            ("반응 추가하기", 6), ("포스트 관리하기", 34))
+    ok = True
+    for fid in ac.get("forum_channel_ids") or cfg["forum_channel_ids"]:
+        ch = api("GET", f"/channels/{fid}")
+        if not ch:
+            print(f"❌ {fid}: 채널을 볼 수 없음"); ok = False
+            continue
+        p = channel_perms(g, ch, roles, me, member)
+        miss = [n for n, b in need if p != -1 and not p & (1 << b)]
+        tags = [t["name"] for t in ch.get("available_tags", [])]
+        done = [t for t in tags if done_kw in t and not any(k in t for k in kws)]
+        print(f"{'✅' if not miss and done else '❌'} {ch['name']}: "
+              + ("관리자 권한" if p == -1 else ("권한 정상" if not miss else "없는 권한 " + ", ".join(miss)))
+              + f" / 태그 {tags} / 완료 태그 {done or '없음'}", flush=True)
+        ok = ok and not miss and bool(done)
+    if not ok:
+        raise SystemExit(1)
+
+
+def backfill(cfg):
+    """이미 올라와 있는 미지급/일부지급 글(자동 완료 기준일 이내)에 체크리스트를 달도록 등록한 뒤 distribute 실행."""
+    g = cfg["guild_id"]
+    ac = cfg.get("distribute", {})
+    kws = cfg["unpaid_tag_keywords"]
+    days = float(ac.get("auto_complete_days", 14)) or 30
+    now = time.time() * 1000
+    st = load_state()
+    threads = st.setdefault("dist", {}).setdefault("threads", {})
+    active = (api("GET", f"/guilds/{g}/threads/active") or {}).get("threads", [])
+    added = 0
+    for fid in ac.get("forum_channel_ids") or cfg["forum_channel_ids"]:
+        forum = api("GET", f"/channels/{fid}")
+        if not forum:
+            continue
+        unpaid_ids = {t["id"] for t in forum.get("available_tags", []) if any(k in t["name"] for k in kws)}
+        cand = [t for t in active if t.get("parent_id") == fid]
+        cand += (api("GET", f"/channels/{fid}/threads/archived/public?limit=100") or {}).get("threads", [])
+        for t in cand:
+            if t["id"] in threads or not unpaid_ids & set(t.get("applied_tags", [])):
+                continue
+            if now - snow_ms(t["id"]) >= days * 86400000:
+                continue  # 오래된 글은 자동 완료 대상
+            threads[t["id"]] = {"forum": fid, "new": True}
+            added += 1
+    log(f"backfill: 기존 미지급 글 {added}건 등록")
+    save_state(st)
+    distribute(cfg, st)  # 미리보기에선 저장이 안 되므로 등록한 state를 그대로 넘김
 
 
 def autoclose(cfg):
@@ -1303,7 +1385,7 @@ def selftest(cfg):
 
 def main():
     from datetime import datetime, timezone
-    tasks = ("verify", "audit", "distribute", "autoclose", "unpaid", "poll", "suggest", "remind", "check", "selftest", "auto")
+    tasks = ("verify", "audit", "distribute", "autoclose", "distcheck", "backfill", "unpaid", "poll", "suggest", "remind", "check", "selftest", "auto")
     if len(sys.argv) < 2 or sys.argv[1] not in tasks:
         sys.exit("사용법: python epilogue_bot.py verify|audit|distribute|unpaid|poll|suggest|remind|check|auto [config.json]")
     with open(sys.argv[2] if len(sys.argv) > 2 else "config.json", encoding="utf-8") as f:
@@ -1334,6 +1416,12 @@ def main():
         return
     if task == "selftest":
         selftest(cfg)
+        return
+    if task == "distcheck":
+        distcheck(cfg)
+        return
+    if task == "backfill":
+        backfill(cfg)
         return
     if task in ("verify", "auto"):
         run("verify", verify)
