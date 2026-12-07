@@ -121,7 +121,10 @@ async def scheduler():
 
 @client.event
 async def setup_hook():
-    await tree.sync(guild=GUILD)
+    try:
+        await tree.sync(guild=GUILD)
+    except discord.HTTPException as e:  # 명령 등록 권한(applications.commands)이 없어도 버튼·주기 작업은 계속
+        logging.error("/미지급 등록 실패: %s", e)
     client.loop.create_task(scheduler())
 
 
