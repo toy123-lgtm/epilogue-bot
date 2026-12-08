@@ -139,7 +139,8 @@ class RaidTest(unittest.TestCase):
         self.assertEqual(p["members"], ["5"])
         self.assertEqual(p["subs"], ["5"])
         self.assertFalse([1 for m, path, b in self.calls if m == "DELETE"])  # 카드는 남고 고쳐짐
-        self.assertTrue([1 for m, path, b in self.calls if m == "PATCH" and path.endswith("/m1")])
+        edit = [b for m, path, b in self.calls if m == "PATCH" and path.endswith("/m1")]
+        self.assertIn("파티: <@5> (빠짐: <@6>)", edit[-1]["content"])
         self.assertIn("두꺼비", cool.listing(self.cfg, "5", self.t0))
         self.assertIn("기록된 입장이 없어요", cool.listing(self.cfg, "6", self.t0))
         self.assertIn("파티원만", cool.subscribe(self.cfg, "p1", "6"))
