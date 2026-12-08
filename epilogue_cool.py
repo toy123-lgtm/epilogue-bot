@@ -11,7 +11,7 @@
 
 기록: state["raid"] = {"seq": n, "parties": {pid: {...}}, "board": {"ch", "msg", "day"}}
   파티 = {"raid", "at"(입장 ms), "members"(유저ID 목록, 길드 전체면 "all"), "by", "subs", "ch", "msg", "sent",
-          "out"(길드 전체 파티에서 본인 기록을 뺀 사람)}
+          "out"(본인 기록을 뺀 사람, 카드에 '빠짐'으로 표시)}
 - 카드의 '내 기록 빼기'는 누른 사람 기록만 빼고 다른 파티원 기록은 그대로 둠
 """
 import re
@@ -125,8 +125,8 @@ def in_party(p, uid):
 
 
 def _who(p, cfg, short=True):
+    out = p.get("out", [])
     if p["members"] == "all":
-        out = p.get("out", [])
         if not out:
             return "길드 전체"
         if short:
@@ -135,7 +135,7 @@ def _who(p, cfg, short=True):
     ms = p["members"]
     if short:
         return f"<@{ms[0]}>" + (f" 외 {len(ms) - 1}명" if len(ms) > 1 else "")
-    return " ".join(f"<@{u}>" for u in ms)
+    return " ".join(f"<@{u}>" for u in ms) + (" (빠짐: " + " ".join(f"<@{u}>" for u in out) + ")" if out else "")
 
 
 def can_edit(cfg, p, uid, roles):
@@ -384,8 +384,8 @@ def delete(cfg, pid, uid, roles):
     if in_party(p, uid):
         if p.get("subs") and uid in p["subs"]:
             p["subs"].remove(uid)
+        p.setdefault("out", []).append(uid)  # 카드에 '빠짐'으로 표시
         if p["members"] == "all":
-            p.setdefault("out", []).append(uid)
             whole = False
         else:
             p["members"].remove(uid)
