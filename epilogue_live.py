@@ -94,11 +94,18 @@ async def cmd_cool(inter: discord.Interaction):
 async def cmd_month(inter: discord.Interaction):
     await inter.response.defer(ephemeral=True, thinking=True)
     try:
+        await work(cool.view, str(inter.user.id))
         png = await work(cool.month_image, CFG)
         await inter.followup.send(file=discord.File(io.BytesIO(png), "raid-month.png"), ephemeral=True)
     except Exception as e:
         logging.exception("달력 실패")
         await inter.followup.send(f"달력을 못 만들었어요: {str(e)[:150]}", ephemeral=True)
+
+
+@tree.command(name="통계", description="(운영진) 레이드 입장 기록 기능 사용 현황 (나에게만 보여요)", guild=GUILD)
+@app_commands.default_permissions(manage_guild=True)
+async def cmd_stats(inter: discord.Interaction):
+    await reply(inter, cool.stats_text, CFG)
 
 
 @tree.command(name="입장버튼", description="(운영진) 이 채널에 레이드 입장 기록 버튼판 올리기", guild=GUILD)
