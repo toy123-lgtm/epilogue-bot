@@ -3,6 +3,7 @@
 
 - 분배 체크리스트 버튼 [철수 보냄]을 누르면 바로 체크 (글쓴이·운영진만)
 - /미지급 : 누른 사람의 아직 못 받은/안 보낸 분배금 목록 (본인에게만 보임)
+- 입장 카드 [📝 분배글 만들기] → 봇이 분배금 포럼에 글을 대신 올리고 체크리스트(글쓴이 = 누른 사람)
 - 레이드 입장 기록: 버튼판에서 파티 단위 기록 → 재입장 가능 시각에 채널 알림(🔔 누른 사람만 멘션, DM 없음),
   자동 갱신 주간 일정표(/일정표), /쿨타임, /달력, /입장버튼
 - 기존 epilogue_bot.py auto 작업을 2분마다 실행, 새 분배금 글·가입 인증 반응은 바로 처리
@@ -169,6 +170,23 @@ class TimeModal(discord.ui.Modal, title="입장 시각 수정"):
         await reply(inter, cool.set_time, CFG, self.pid, str(inter.user.id), roles_of(inter), str(self.at.value))
 
 
+class PostModal(discord.ui.Modal, title="분배글 만들기"):
+    """입장 카드의 [📝 분배글 만들기]. 비워도 되고, 적으면 글 본문에 들어감."""
+    amount = discord.ui.TextInput(label="1인당 분배금 (비워도 돼요)", placeholder="예: 120만", required=False, max_length=40)
+    memo = discord.ui.TextInput(label="메모 (판매 내역 등, 비워도 돼요)", style=discord.TextStyle.paragraph,
+                                required=False, max_length=500)
+
+    def __init__(self, pid):
+        super().__init__()
+        self.pid = pid
+
+    async def on_submit(self, inter):
+        await reply(inter, cool.make_post, CFG, self.pid, str(inter.user.id), roles_of(inter),
+                    str(self.amount.value or ""), str(self.memo.value or ""))
+        pending.add("distribute")  # 체크리스트 바로 달기
+        wake.set()
+
+
 async def on_raid_button(inter, cid):
     _, act, arg = (cid.split(":") + ["", ""])[:3]
     uid, ch = str(inter.user.id), str(inter.channel_id)
@@ -180,6 +198,8 @@ async def on_raid_button(inter, cid):
             view=PickView(arg), ephemeral=True)
     if act == "time":
         return await inter.response.send_modal(TimeModal(arg))
+    if act == "post":
+        return await inter.response.send_modal(PostModal(arg))
     if act in ("sub", "unsub"):
         return await reply(inter, cool.subscribe, CFG, arg, uid, act == "sub")
     if act == "del":
