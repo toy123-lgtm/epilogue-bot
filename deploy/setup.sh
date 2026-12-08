@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 sudo apt-get update -y
-sudo apt-get install -y python3-venv git
+sudo apt-get install -y python3-venv git fonts-noto-cjk
 python3 -m venv .venv
 .venv/bin/pip install -q -r requirements.txt
 sudo mkdir -p /var/lib/epilogue-bot

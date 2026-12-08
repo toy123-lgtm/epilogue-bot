@@ -86,5 +86,46 @@
       "예지건": "예지쌤",
       "인절떡": "실떡"
     }
+  },
+  "cooldown": {
+    "enabled": true,
+    "raids": [
+      {
+        "key": "zakum",
+        "name": "자쿰",
+        "emoji": "🔥",
+        "hours": 24,
+        "color": "#a1412f"
+      },
+      {
+        "key": "cwk",
+        "name": "크림슨우드",
+        "emoji": "🏰",
+        "hours": 168,
+        "color": "#6b4fa0"
+      },
+      {
+        "key": "toad",
+        "name": "두꺼비",
+        "emoji": "🐸",
+        "hours": 168,
+        "color": "#3a7d44"
+      },
+      {
+        "key": "malay",
+        "name": "말레이시아",
+        "emoji": "🌴",
+        "hours": 168,
+        "color": "#2f6fa1"
+      },
+      {
+        "key": "horntail",
+        "name": "혼테일",
+        "emoji": "🐉",
+        "hours": 168,
+        "all": true,
+        "color": "#8a6d1e"
+      }
+    ]
   }
 }

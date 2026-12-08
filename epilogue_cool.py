@@ -1,0 +1,479 @@
+"""레이드 입장 기록·일정표·알림 (상시 봇 전용)
+
+메이플랜드 레이드는 입장한 시각부터 다시 들어갈 수 있을 때까지의 대기 시간이 정해져 있음
+(자쿰은 24시간, 나머지는 7일). 같이 가는 사람과 시각이 매번 달라서 '파티(입장 1회)' 단위로 기록함.
+
+- 버튼판의 레이드 버튼 → 같이 들어간 사람 고르기 → 채널에 파티 카드 1개 (멘션 알림 없음)
+  · 혼테일처럼 길드 전체가 가는 레이드(all)는 사람 고르기 없이 바로 기록
+- 다시 입장 가능해지는 시각에 그 카드에 답글로 1번 알림. 🔔 알림 받기를 누른 사람만 멘션 (기본은 아무도 안 받음)
+- 주간 일정표: 고정 메시지 1개를 봇이 고쳐 씀. 월간 달력은 /달력 (이미지, 나에게만)
+- 개인 DM은 보내지 않음
+
+기록: state["raid"] = {"seq": n, "parties": {pid: {...}}, "board": {"ch", "msg", "day"}}
+  파티 = {"raid", "at"(입장 ms), "members"(유저ID 목록, 길드 전체면 "all"), "by", "subs", "ch", "msg", "sent"}
+"""
+import re
+import time
+from datetime import datetime, timedelta, timezone
+
+import epilogue_bot as bot
+
+KST = timezone(timedelta(hours=9))
+H = 3600 * 1000
+DAY = 24 * H
+DEFAULT_RAIDS = [
+    {"key": "zakum", "name": "자쿰", "emoji": "🔥", "hours": 24, "color": "#a1412f"},
+    {"key": "cwk", "name": "크림슨우드", "emoji": "🏰", "hours": 168, "color": "#6b4fa0"},
+    {"key": "toad", "name": "두꺼비", "emoji": "🐸", "hours": 168, "color": "#3a7d44"},
+    {"key": "malay", "name": "말레이시아", "emoji": "🌴", "hours": 168, "color": "#2f6fa1"},
+    {"key": "horntail", "name": "혼테일", "emoji": "🐉", "hours": 168, "all": True, "color": "#8a6d1e"},
+]
+WD = "월화수목금토일"
+
+
+def conf(cfg):
+    c = cfg.get("cooldown", {})
+    return c, {r["key"]: r for r in (c.get("raids") or DEFAULT_RAIDS)}
+
+
+def raid(cfg, key):
+    return conf(cfg)[1].get(key) or {"key": key, "name": key, "emoji": "", "hours": 168}
+
+
+def label(cfg, key):
+    r = raid(cfg, key)
+    return f"{r['emoji']} {r['name']}".strip()
+
+
+def next_at(cfg, p):
+    return p["at"] + int(float(raid(cfg, p["raid"]).get("hours", 168)) * H)
+
+
+def kst(ms):
+    return datetime.fromtimestamp(ms / 1000, KST)
+
+
+def when(ms):
+    t = kst(ms)
+    return f"{t.month}/{t.day}({WD[t.weekday()]}) {t.hour:02d}:{t.minute:02d}"
+
+
+def hm(ms):
+    t = kst(ms)
+    return f"{t.hour:02d}:{t.minute:02d}"
+
+
+def now_ms():
+    return int(time.time() * 1000)
+
+
+def parse_at(text, now=None):
+    """입장 시각 입력 해석 (한국 시간). 비우면 지금.
+    예) 21:30 (아직 안 지났으면 어제) / 어제 21:30 / 12/8 21:30 / 오후 9시 / 30분전 / 2시간전
+    알아볼 수 없거나 미래·8일 넘게 지난 시각이면 None."""
+    now = now or now_ms()
+    n = kst(now)
+    s = re.sub(r"\s+", " ", (text or "").strip())
+    if not s or s in ("지금", "방금"):
+        return now
+    m = re.fullmatch(r"(\d+) ?(분|시간) ?전", s)
+    if m:
+        t = now - int(m[1]) * (60000 if m[2] == "분" else H)
+    else:
+        m = re.fullmatch(r"(?:(어제|그제|(\d{1,2})[/.](\d{1,2}))\.? ?)?(?:(오전|오후) ?)?(\d{1,2})(?::|시) ?(\d{2})?(?: ?분)?", s)
+        if not m:
+            return None
+        hh, mm = int(m[5]), int(m[6] or 0)
+        if m[4] == "오후" and hh < 12:
+            hh += 12
+        if m[4] == "오전" and hh == 12:
+            hh = 0
+        if hh > 23 or mm > 59:
+            return None
+        if m[2]:
+            try:
+                d = n.replace(month=int(m[2]), day=int(m[3]), hour=hh, minute=mm, second=0, microsecond=0)
+            except ValueError:
+                return None
+            if d > n + timedelta(minutes=5):
+                d = d.replace(year=d.year - 1)
+        else:
+            back = {"어제": 1, "그제": 2}.get(m[1] or "", 0)
+            d = n.replace(hour=hh, minute=mm, second=0, microsecond=0) - timedelta(days=back)
+            if not back and d > n + timedelta(minutes=5):
+                d -= timedelta(days=1)
+        t = int(d.timestamp() * 1000)
+    if t > now + 5 * 60000 or now - t > 8 * DAY:
+        return None
+    return t
+
+
+def _st():
+    st = bot.load_state()
+    r = st.setdefault("raid", {})
+    r.setdefault("parties", {})
+    r.setdefault("seq", 0)
+    return st, r
+
+
+def _who(p, cfg, short=True):
+    if p["members"] == "all":
+        return "길드 전체"
+    ms = p["members"]
+    if short:
+        return f"<@{ms[0]}>" + (f" 외 {len(ms) - 1}명" if len(ms) > 1 else "")
+    return " ".join(f"<@{u}>" for u in ms)
+
+
+def can_edit(cfg, p, uid, roles):
+    return (uid == p["by"] or (p["members"] != "all" and uid in p["members"])
+            or bool(set(cfg["staff_role_ids"]) & set(roles or [])))
+
+
+# ---------- 화면 ----------
+
+def board_buttons(cfg):
+    btns = [{"type": 2, "style": 1, "custom_id": f"raid:pick:{k}", "label": r["name"],
+             "emoji": {"name": r["emoji"]}} for k, r in conf(cfg)[1].items()]
+    return [{"type": 1, "components": btns[i:i + 5]} for i in range(0, len(btns), 5)]
+
+
+def panel(cfg):
+    lines = []
+    for r in conf(cfg)[1].values():
+        cd = "24시간" if float(r.get("hours", 168)) == 24 else f"{float(r.get('hours', 168)) / 24:g}일"
+        lines.append(f"{r['emoji']} {r['name']} {cd}" + (" (길드 전체)" if r.get("all") else ""))
+    return {"content": "🗓️ **레이드 입장 기록**\n"
+                       "파티가 **입장하면 한 명만** 그 레이드 버튼을 누르고 같이 간 사람을 골라 주세요.\n"
+                       "다시 들어갈 수 있는 시각에 이 채널에 **한 번만** 알려요. "
+                       "멘션은 파티 카드에서 **🔔 알림 받기**를 누른 사람만 받아요.\n"
+                       "-# 재입장 대기: " + " · ".join(lines) + " · 내 일정: `/쿨타임` · 월간: `/달력`",
+            "components": board_buttons(cfg), "allowed_mentions": {"parse": []}}
+
+
+def card(cfg, pid, p):
+    subs = len(p.get("subs", []))
+    body = (f"{label(cfg, p['raid'])} 입장 기록 · **{when(p['at'])}**\n"
+            f"다시 입장 가능: **{when(next_at(cfg, p))}부터**\n"
+            f"파티: {_who(p, cfg, short=False)}\n"
+            f"-# 🔔 알림 받는 사람 {subs}명 · 기록: <@{p['by']}>")
+    btns = [{"type": 2, "style": 3, "custom_id": f"raid:sub:{pid}", "label": "알림 받기", "emoji": {"name": "🔔"}},
+            {"type": 2, "style": 2, "custom_id": f"raid:unsub:{pid}", "label": "그만 받기", "emoji": {"name": "🔕"}},
+            {"type": 2, "style": 2, "custom_id": f"raid:time:{pid}", "label": "시각 수정", "emoji": {"name": "🕘"}},
+            {"type": 2, "style": 4, "custom_id": f"raid:del:{pid}", "label": "기록 삭제"}]
+    return {"content": body[:1990], "components": [{"type": 1, "components": btns}],
+            "allowed_mentions": {"parse": []}}
+
+
+def weekly(cfg, parties, now=None):
+    """오늘부터 7일 동안 다시 입장 가능해지는 파티 목록 (날짜별)."""
+    now = now or now_ms()
+    today = kst(now).replace(hour=0, minute=0, second=0, microsecond=0)
+    start = int(today.timestamp() * 1000)
+    days = [[] for _ in range(7)]
+    for p in parties.values():
+        t = next_at(cfg, p)
+        i = (t - start) // DAY
+        if 0 <= i < 7:
+            days[i].append((t, p))
+    end = today + timedelta(days=6)
+    lines = [f"📅 **이번 주 레이드 입장 가능 일정** ({today.month}/{today.day} ~ {end.month}/{end.day})"]
+    empty = []
+    for i, items in enumerate(days):
+        d = today + timedelta(days=i)
+        name = f"{WD[d.weekday()]} {d.month}/{d.day}" + (" · 오늘" if i == 0 else "")
+        if not items:
+            empty.append(name)
+            continue
+        if empty:
+            lines.append(f"-# {', '.join(empty)}: 없음")
+            empty = []
+        lines.append(f"**{name}**")
+        for t, p in sorted(items, key=lambda x: x[0]):
+            mark = " ✅" if t <= now else ""
+            lines.append(f"　{label(cfg, p['raid'])} {hm(t)}~ · {_who(p, cfg)}{mark}")
+    if empty:
+        lines.append(f"-# {', '.join(empty)}: 없음")
+    lines.append(f"-# 시간은 '그때부터 입장 가능' · ✅ 지금 가능 · 갱신 {when(now)}")
+    return {"content": "\n".join(lines)[:1990], "allowed_mentions": {"parse": []}}
+
+
+def listing(cfg, uid, now=None):
+    now = now or now_ms()
+    _, r = _st()
+    latest = {}  # 레이드마다 내가 낀 가장 최근 입장
+    for p in r["parties"].values():
+        if p["members"] != "all" and uid not in p["members"]:
+            continue
+        if p["raid"] not in latest or p["at"] > latest[p["raid"]]["at"]:
+            latest[p["raid"]] = p
+    if not latest:
+        return "기록된 입장이 없어요. 파티가 입장하면 버튼판에서 레이드 버튼으로 기록해 주세요."
+    lines = ["🗓️ **내 레이드 다음 입장 가능 시각**"]
+    for key in conf(cfg)[1]:
+        if key in latest:
+            p = latest[key]
+            t = next_at(cfg, p)
+            state = "🟢 지금 가능" if t <= now else f"⏳ {left(t - now)} 남음"
+            lines.append(f"{label(cfg, key)}: {when(t)}부터 · {state} (지난 입장 {when(p['at'])})")
+    return "\n".join(lines)
+
+
+def left(ms):
+    m = int(ms // 60000)
+    d, m = divmod(m, 1440)
+    h, m = divmod(m, 60)
+    return (f"{d}일 " if d else "") + (f"{h}시간 " if h else "") + (f"{m}분" if not d else "")
+
+
+# ---------- 기록 ----------
+
+def record(cfg, key, by, members, ch, at_text=None, now=None):
+    """파티 입장 기록 + 채널에 카드 게시. (성공 여부, 누른 사람에게만 보일 안내)"""
+    if key not in conf(cfg)[1]:
+        return False, "모르는 레이드예요."
+    now = now or now_ms()
+    at = parse_at(at_text, now)
+    if at is None:
+        return False, "시각을 못 알아봤어요. 예: `21:30`, `어제 21:30`, `12/8 21:30`, `30분전`"
+    if raid(cfg, key).get("all"):
+        members = "all"
+    else:
+        members = list(dict.fromkeys([str(by)] + [str(u) for u in members]))[:25]
+    st, r = _st()
+    r["seq"] += 1
+    pid = f"p{r['seq']}"
+    p = {"raid": key, "at": at, "members": members, "by": str(by), "subs": [], "ch": str(ch), "sent": False}
+    r["parties"][pid] = p
+    if not bot.DRY:
+        msg = bot.api("POST", f"/channels/{ch}/messages", card(cfg, pid, p))
+        p["msg"] = msg["id"]
+    bot.save_state(st)
+    refresh_board(cfg, now=now)
+    bot.log(f"레이드 기록: {key}")
+    return True, (f"{label(cfg, key)} 기록했어요. 다시 입장 가능: **{when(next_at(cfg, p))}부터**\n"
+                  "-# 알림이 필요하면 카드에서 🔔 알림 받기를 눌러 주세요.")
+
+
+def _edit_card(cfg, pid, p):
+    if p.get("msg") and not bot.DRY:
+        try:
+            bot.api("PATCH", f"/channels/{p['ch']}/messages/{p['msg']}", card(cfg, pid, p))
+        except RuntimeError as e:
+            bot.log(f"카드 수정 실패 ({str(e)[:80]})")
+
+
+def subscribe(cfg, pid, uid, on=True):
+    st, r = _st()
+    p = r["parties"].get(pid)
+    if not p:
+        return "지난 기록이라 더 이상 알림이 없어요."
+    if on and p["members"] != "all" and uid not in p["members"]:
+        return "이 파티원만 알림을 받을 수 있어요."
+    subs = p.setdefault("subs", [])
+    if on and uid not in subs:
+        subs.append(uid)
+    elif not on and uid in subs:
+        subs.remove(uid)
+    bot.save_state(st)
+    _edit_card(cfg, pid, p)
+    return (f"🔔 {when(next_at(cfg, p))}에 이 채널에서 멘션으로 알려 드릴게요." if on
+            else "🔕 이 파티 알림을 껐어요.")
+
+
+def set_time(cfg, pid, uid, roles, text, now=None):
+    st, r = _st()
+    p = r["parties"].get(pid)
+    if not p:
+        return "지난 기록이에요."
+    if not can_edit(cfg, p, uid, roles):
+        return "기록한 사람·파티원·운영진만 고칠 수 있어요."
+    at = parse_at(text, now)
+    if at is None:
+        return "시각을 못 알아봤어요. 예: `21:30`, `어제 21:30`, `12/8 21:30`, `30분전`"
+    p["at"], p["sent"] = at, False
+    bot.save_state(st)
+    _edit_card(cfg, pid, p)
+    refresh_board(cfg, now=now)
+    return f"입장 시각을 {when(at)}로 고쳤어요. 다시 입장 가능: {when(next_at(cfg, p))}부터"
+
+
+def delete(cfg, pid, uid, roles):
+    st, r = _st()
+    p = r["parties"].get(pid)
+    if not p:
+        return "이미 없는 기록이에요."
+    if not can_edit(cfg, p, uid, roles):
+        return "기록한 사람·파티원·운영진만 지울 수 있어요."
+    r["parties"].pop(pid)
+    bot.save_state(st)
+    if p.get("msg") and not bot.DRY:
+        try:
+            bot.api("DELETE", f"/channels/{p['ch']}/messages/{p['msg']}")
+        except RuntimeError:
+            pass
+    refresh_board(cfg)
+    return "기록을 지웠어요."
+
+
+def again(cfg, pid, uid, ch, now=None):
+    """알림의 '같은 파티로 입장 기록'. 알림 구독도 이어받음."""
+    _, r = _st()
+    p = r["parties"].get(pid)
+    if not p:
+        return False, "지난 기록이라 같은 파티를 찾을 수 없어요. 버튼판에서 새로 기록해 주세요."
+    ok, note = record(cfg, p["raid"], uid, [] if p["members"] == "all" else p["members"], ch, now=now)
+    if ok:
+        st, r = _st()
+        npid = f"p{r['seq']}"
+        newest = r["parties"][npid]
+        newest["subs"] = [u for u in p.get("subs", []) if newest["members"] == "all" or u in newest["members"]]
+        bot.save_state(st)
+        _edit_card(cfg, npid, newest)
+    return ok, note
+
+
+# ---------- 주기 작업 ----------
+
+def set_board(cfg, ch, msg):
+    st, r = _st()
+    r["board"] = {"ch": str(ch), "msg": str(msg), "day": None}
+    bot.save_state(st)
+    refresh_board(cfg, force=True)
+
+
+def refresh_board(cfg, force=False, now=None):
+    now = now or now_ms()
+    st, r = _st()
+    b = r.get("board")
+    if not b or bot.DRY:
+        return
+    body = weekly(cfg, r["parties"], now)
+    key = body["content"].rsplit("\n", 1)[0]  # 갱신 시각 줄 빼고 같으면 수정 생략
+    if not force and b.get("last") == key:
+        return
+    try:
+        bot.api("PATCH", f"/channels/{b['ch']}/messages/{b['msg']}", body)
+    except RuntimeError as e:
+        bot.log(f"주간 일정표 수정 실패 ({str(e)[:80]})")
+        return
+    b["last"] = key
+    bot.save_state(st)
+
+
+def due(cfg, now=None):
+    """다시 입장 가능해진 파티에 알림 (1분마다). 🔔 누른 사람만 멘션, 카드에 답글로 1번."""
+    if not conf(cfg)[0].get("enabled", True):
+        return 0
+    now = now or now_ms()
+    st, r = _st()
+    sent = 0
+    changed = False
+    for pid, p in list(r["parties"].items()):
+        t = next_at(cfg, p)
+        if now - t > 2 * DAY:  # 지난 기록 정리
+            r["parties"].pop(pid)
+            changed = True
+            continue
+        if p.get("sent") or t > now:
+            continue
+        p["sent"] = True
+        changed = True
+        if now - t > 6 * H:  # 봇이 오래 꺼져 있었으면 뒤늦은 알림 생략
+            continue
+        subs = p.get("subs", [])
+        if not subs:
+            continue  # 아무도 안 받으면 알림 메시지도 안 올림 (일정표에만 ✅)
+        text = (f"🔔 **{label(cfg, p['raid'])}** 지금부터 다시 입장 가능해요 · 파티 {_who(p, cfg)} "
+                f"(지난 입장 {when(p['at'])})\n" + " ".join(f"<@{u}>" for u in subs))
+        comps = [{"type": 1, "components": [
+            {"type": 2, "style": 3, "custom_id": f"raid:again:{pid}", "label": "같은 파티로 입장 기록", "emoji": {"name": "✅"}},
+            {"type": 2, "style": 2, "custom_id": f"raid:pick:{p['raid']}", "label": "파티원 바꿔서 기록", "emoji": {"name": "👥"}}]}]
+        body = {"content": text[:1990], "components": comps, "allowed_mentions": {"users": subs[:100]}}
+        if p.get("msg"):
+            body["message_reference"] = {"message_id": p["msg"], "fail_if_not_exists": False}
+        bot.log(f"레이드 알림: {p['raid']} ({len(subs)}명)")
+        if not bot.DRY:
+            bot.api("POST", f"/channels/{p['ch']}/messages", body)
+        sent += 1
+    b = r.get("board")
+    if b and b.get("day") != kst(now).date().isoformat():  # 날짜가 바뀌면 일정표 다시 그림
+        b["day"] = kst(now).date().isoformat()
+        changed = True
+    if changed:
+        bot.save_state(st)
+        refresh_board(cfg, now=now)
+    return sent
+
+
+# ---------- 월간 달력 이미지 ----------
+
+def month_events(cfg, parties, year, month):
+    """해당 달의 (일, 시각 ms, 레이드키, 예상 여부). 7일 레이드는 매주 같은 시각으로 가정한 예상치 포함.
+    자쿰처럼 매일 하는 레이드는 다음 1번만 (파티가 매번 달라 예상이 의미 없음)."""
+    first = datetime(year, month, 1, tzinfo=KST)
+    nxt = datetime(year + (month == 12), month % 12 + 1, 1, tzinfo=KST)
+    lo, hi = int(first.timestamp() * 1000), int(nxt.timestamp() * 1000)
+    out, seen = [], set()
+    for p in sorted(parties.values(), key=lambda p: -p["at"]):
+        hours = float(raid(cfg, p["raid"]).get("hours", 168))
+        t, k = next_at(cfg, p), 0
+        while t < hi:
+            sig = (p["raid"], kst(t).date(), hm(t))
+            if t >= lo and sig not in seen:
+                seen.add(sig)
+                out.append((kst(t).day, t, p["raid"], k > 0))
+            if hours < 72:
+                break
+            t += int(hours * H)
+            k += 1
+    return sorted(out, key=lambda e: e[1])
+
+
+def month_image(cfg, now=None, font_path=None):
+    """이번 달 달력 PNG (bytes). Pillow·한글 글꼴(fonts-noto-cjk) 필요."""
+    import calendar
+    import io
+    from PIL import Image, ImageDraw, ImageFont
+    now = now or now_ms()
+    n = kst(now)
+    year, month = n.year, n.month
+    _, r = _st()
+    ev = month_events(cfg, r["parties"], year, month)
+    fp = font_path or conf(cfg)[0].get("font", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc")
+    fs, f, fb = (ImageFont.truetype(fp, s) for s in (13, 15, 20))
+    cw, chh, top = 128, 96, 76
+    weeks = calendar.Calendar(0).monthdayscalendar(year, month)
+    im = Image.new("RGB", (cw * 7 + 20, top + 30 + chh * len(weeks) + 12), "#2b2d31")
+    d = ImageDraw.Draw(im)
+    d.text((12, 14), f"{year}년 {month}월 레이드 입장 가능 일정", fill="#f2f3f5", font=fb)
+    d.text((12, 46), "시각 = 그때부터 입장 가능 · 흐린 칸 = 매주 같은 시각으로 가정한 예상", fill="#949ba4", font=fs)
+    for i, w in enumerate(WD):
+        d.rectangle([10 + i * cw, top, 10 + (i + 1) * cw, top + 30], fill="#1e1f22", outline="#3f4147")
+        d.text((10 + i * cw + cw // 2 - 7, top + 6), w, fill="#f2f3f5", font=f)
+    byday = {}
+    for day, t, key, guess in ev:
+        byday.setdefault(day, []).append((t, key, guess))
+    for wi, week in enumerate(weeks):
+        for di, day in enumerate(week):
+            x, y = 10 + di * cw, top + 30 + wi * chh
+            d.rectangle([x, y, x + cw, y + chh], outline="#3f4147")
+            if not day:
+                continue
+            if day == n.day:
+                d.rectangle([x + 1, y + 1, x + cw - 1, y + chh - 1], outline="#f0b232", width=2)
+            d.text((x + 5, y + 3), str(day), fill="#dbdee1", font=fs)
+            items = sorted(byday.get(day, []))
+            for k, (t, key, guess) in enumerate(items):
+                yy = y + 21 + k * 18
+                if k == 3 and len(items) > 4:
+                    d.text((x + 6, yy), f"+{len(items) - 3}개 더", fill="#949ba4", font=fs)
+                    break
+                rr = raid(cfg, key)
+                col = rr.get("color", "#4e5058")
+                d.rounded_rectangle([x + 4, yy, x + cw - 4, yy + 16], 3,
+                                    fill="#3a3c42" if guess else col, outline=col)
+                d.text((x + 8, yy), f"{hm(t)} {rr['name']}", fill="#b5bac1" if guess else "#ffffff", font=fs)
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    return buf.getvalue()
