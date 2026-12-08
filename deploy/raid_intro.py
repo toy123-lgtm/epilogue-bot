@@ -18,7 +18,6 @@ NOTICE = """📢 **레이드 입장 기록 기능이 생겼어요!**
 
 **1. 입장하면 한 명만 기록 🖐️**
 아래 버튼판에서 레이드 버튼 → 같이 들어간 사람 고르기 → 끝!
-혼테일은 길드 전체라 버튼만 누르면 돼요.
 
 **2. 알림은 원하는 사람만 🔔**
 올라온 파티 카드에서 🔔 알림 받기를 누르면, 다시 입장할 수 있을 때 여기서 멘션해 드려요. 안 누르면 조용해요. DM은 안 가요!
@@ -29,6 +28,33 @@ NOTICE = """📢 **레이드 입장 기록 기능이 생겼어요!**
 • `/쿨타임`: 내 레이드별 다음 입장 시각 (나만 보여요)
 
 시각을 잘못 눌렀으면 카드의 🕘 시각 수정을 눌러 주세요 🙏"""
+
+
+def refresh(cfg):
+    """이미 올린 공지·버튼판을 새 글 없이 최신 내용으로 고침 (레이드 목록·문구가 바뀌었을 때). 바뀐 게 없으면 그대로."""
+    b = (bot.load_state().get("raid") or {}).get("board") or {}
+    ch = b.get("ch")
+    if not ch:
+        return
+    me = bot.api("GET", "/users/@me")["id"]
+    msgs = (bot.api("GET", f"/channels/{ch}/messages?limit=100") or []) + (bot.api("GET", f"/channels/{ch}/pins") or [])
+    want = {"🗓️ **레이드 입장 기록**": cool.panel(cfg),
+            "📢 **레이드 입장 기록 기능이 생겼어요!**": {"content": NOTICE, "allowed_mentions": {"parse": []}}}
+    done = set()
+    for m in msgs:
+        if m["author"]["id"] != me or m["id"] in done:
+            continue
+        for head, body in want.items():
+            if (m.get("content") or "").startswith(head):
+                done.add(m["id"])
+                same = m["content"] == body["content"] and (
+                    "components" not in body
+                    or [[c.get("custom_id") for c in row.get("components", [])] for row in m.get("components", [])]
+                    == [[c.get("custom_id") for c in row["components"]] for row in body["components"]])
+                if same:
+                    continue
+                bot.api("PATCH", f"/channels/{ch}/messages/{m['id']}", body)
+                print("고침:", head, m["id"])
 
 
 def main():
@@ -44,7 +70,8 @@ def main():
     ch = sys.argv[1]
     if ch == "auto":
         if (bot.load_state().get("raid") or {}).get("board"):
-            print("공지·버튼판·일정표: 이미 올라가 있어 건너뜀")
+            print("공지·버튼판·일정표: 이미 올라가 있음 (내용이 바뀌었으면 고침)")
+            refresh(cfg)
             return
         chans = bot.api("GET", f"/guilds/{cfg['guild_id']}/channels") or []
         cats = {c["id"] for c in chans if c["type"] == 4 and "파티퀘스트" in c["name"]}

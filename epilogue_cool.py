@@ -30,7 +30,7 @@ DEFAULT_RAIDS = [
     {"key": "cwk", "name": "크림슨우드", "emoji": "🏰", "hours": 168, "color": "#6b4fa0"},
     {"key": "toad", "name": "두꺼비", "emoji": "🐸", "hours": 168, "color": "#3a7d44"},
     {"key": "malay", "name": "말레이시아", "emoji": "🌴", "hours": 168, "color": "#2f6fa1"},
-    {"key": "horntail", "name": "혼테일", "emoji": "🐉", "hours": 168, "all": True, "color": "#8a6d1e"},
+    {"key": "horntail", "name": "혼테일", "emoji": "🐉", "hours": 168, "all": True, "color": "#8a6d1e", "hidden": True},
 ]
 WD = "월화수목금토일"
 
@@ -38,6 +38,11 @@ WD = "월화수목금토일"
 def conf(cfg):
     c = cfg.get("cooldown", {})
     return c, {r["key"]: r for r in (c.get("raids") or DEFAULT_RAIDS)}
+
+
+def active(cfg):
+    """버튼판·일정표·달력·/쿨타임에 보이는 레이드. hidden(예: 혼테일)은 예전 기록이 깨지지 않게 설정엔 남겨 두고 숨김."""
+    return {k: r for k, r in conf(cfg)[1].items() if not r.get("hidden")}
 
 
 def raid(cfg, key):
@@ -183,7 +188,7 @@ def stats_text(cfg, now=None):
 
     def line(wk):
         w = stats.get(wk) or {"records": {}, "subs": 0, "alerts": 0, "views": 0, "users": []}
-        recs = " · ".join(f"{label(cfg, k)} {w['records'].get(k, 0)}" for k in conf(cfg)[1])
+        recs = " · ".join(f"{label(cfg, k)} {w['records'].get(k, 0)}" for k in active(cfg))
         return (f"입장 기록 {sum(w['records'].values())}건 ({recs})\n"
                 f"　🔔 신청 {w['subs']}회 · 알림 발송 {w['alerts']}회 · 일정 조회(/쿨타임·/달력) {w['views']}회 · "
                 f"참여 인원 {len(w['users'])}명")
@@ -202,13 +207,13 @@ def stats_text(cfg, now=None):
 
 def board_buttons(cfg):
     btns = [{"type": 2, "style": 1, "custom_id": f"raid:pick:{k}", "label": r["name"],
-             "emoji": {"name": r["emoji"]}} for k, r in conf(cfg)[1].items()]
+             "emoji": {"name": r["emoji"]}} for k, r in active(cfg).items()]
     return [{"type": 1, "components": btns[i:i + 5]} for i in range(0, len(btns), 5)]
 
 
 def panel(cfg):
     lines = []
-    for r in conf(cfg)[1].values():
+    for r in active(cfg).values():
         cd = "24시간" if float(r.get("hours", 168)) == 24 else f"{float(r.get('hours', 168)) / 24:g}일"
         lines.append(f"{r['emoji']} {r['name']} {cd}" + (" (길드 전체)" if r.get("all") else ""))
     return {"content": "🗓️ **레이드 입장 기록**\n"
@@ -243,7 +248,10 @@ def weekly(cfg, parties, now=None):
     today = kst(now).replace(hour=0, minute=0, second=0, microsecond=0)
     start = int(today.timestamp() * 1000)
     days = [[] for _ in range(7)]
+    shown = active(cfg)
     for p in parties.values():
+        if p["raid"] not in shown:
+            continue
         t = next_at(cfg, p)
         i = (t - start) // DAY
         if 0 <= i < 7:
@@ -291,15 +299,16 @@ def listing(cfg, uid, now=None):
     view(uid)
     _, r = _st()
     latest = {}  # 레이드마다 내가 낀 가장 최근 입장
+    shown = active(cfg)
     for p in r["parties"].values():
-        if not in_party(p, uid):
+        if not in_party(p, uid) or p["raid"] not in shown:
             continue
         if p["raid"] not in latest or p["at"] > latest[p["raid"]]["at"]:
             latest[p["raid"]] = p
     if not latest:
         return "기록된 입장이 없어요. 파티가 입장하면 버튼판에서 레이드 버튼으로 기록해 주세요."
     lines = ["🗓️ **내 레이드 다음 입장 가능 시각**"]
-    for key in conf(cfg)[1]:
+    for key in active(cfg):
         if key in latest:
             p = latest[key]
             t = next_at(cfg, p)
@@ -319,7 +328,7 @@ def left(ms):
 
 def record(cfg, key, by, members, ch, at_text=None, now=None):
     """파티 입장 기록 + 채널에 카드 게시. (성공 여부, 누른 사람에게만 보일 안내)"""
-    if key not in conf(cfg)[1]:
+    if key not in active(cfg):
         return False, "모르는 레이드예요."
     now = now or now_ms()
     at = parse_at(at_text, now)
@@ -836,7 +845,8 @@ def month_events(cfg, parties, year, month):
     nxt = datetime(year + (month == 12), month % 12 + 1, 1, tzinfo=KST)
     lo, hi = int(first.timestamp() * 1000), int(nxt.timestamp() * 1000)
     out, seen = [], set()
-    for p in sorted(parties.values(), key=lambda p: -p["at"]):
+    shown = active(cfg)
+    for p in sorted((p for p in parties.values() if p["raid"] in shown), key=lambda p: -p["at"]):
         hours = float(raid(cfg, p["raid"]).get("hours", 168))
         t, k = next_at(cfg, p), 0
         while t < hi:

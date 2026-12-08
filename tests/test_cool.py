@@ -52,7 +52,9 @@ class RaidTest(unittest.TestCase):
             p = mock.patch.object(bot, name, val)
             p.start()
             self.addCleanup(p.stop)
-        self.cfg = {"guild_id": "1", "staff_role_ids": ["staff"]}
+        # 길드 전체(all) 레이드 동작 시험용으로 혼테일을 보이게 둠 (실제 기본값은 숨김)
+        self.cfg = {"guild_id": "1", "staff_role_ids": ["staff"],
+                    "cooldown": {"raids": [dict(r, hidden=False) for r in cool.DEFAULT_RAIDS]}}
         self.t0 = ms(2026, 12, 8, 21, 30)
 
     def tearDown(self):
@@ -263,4 +265,22 @@ class CalcTest(unittest.TestCase):
         self.assertEqual(total, 11_400_000 + 3_000_000 + 48_500_000)
         self.assertEqual(each, total // 4)
         self.assertEqual(cool.calc("", 4), ([], 0, 0))
+
+
+class HiddenRaidTest(unittest.TestCase):
+    setUp, tearDown, parties = RaidTest.setUp, RaidTest.tearDown, RaidTest.parties
+    def test_horntail_hidden_but_old_records_safe(self):
+        cfg = {"guild_id": "1", "staff_role_ids": ["staff"]}  # 기본값: 혼테일 숨김
+        self.assertNotIn("raid:pick:horntail", str(cool.panel(cfg)))
+        self.assertNotIn("혼테일", cool.panel(cfg)["content"])
+        self.assertFalse(cool.record(cfg, "horntail", "5", [], "CH", now=self.t0)[0])
+        # 숨기기 전에 남은 혼테일 기록: 일정표·달력·/쿨타임엔 안 나오고, 카드 처리는 그대로
+        ok, _ = cool.record(self.cfg, "horntail", "5", [], "CH", now=self.t0)
+        self.assertTrue(ok)
+        parties = self.parties()
+        self.assertNotIn("혼테일", cool.weekly(cfg, parties, self.t0 + 24 * H)["content"])
+        self.assertEqual(cool.month_events(cfg, parties, 2026, 12), [])
+        self.assertIn("기록된 입장이 없어요", cool.listing(cfg, "5", self.t0))
+        self.assertIn("혼테일", cool.card(cfg, "p1", parties["p1"])["content"])
+        self.assertIn("내 기록만", cool.delete(cfg, "p1", "6", []))
 
