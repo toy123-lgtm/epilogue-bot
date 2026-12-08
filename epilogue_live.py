@@ -92,6 +92,11 @@ async def cmd_cool(inter: discord.Interaction):
 
 @tree.command(name="달력", description="이번 달 레이드 입장 가능 일정 달력 (나에게만 보여요)", guild=GUILD)
 async def cmd_month(inter: discord.Interaction):
+    await send_month(inter)
+
+
+async def send_month(inter):
+    """/달력과 주간 일정표의 [📅 이번 달 달력] 버튼 공용. 누른 사람에게만 보임."""
     await inter.response.defer(ephemeral=True, thinking=True)
     try:
         await work(cool.view, str(inter.user.id))
@@ -181,6 +186,8 @@ async def on_raid_button(inter, cid):
         return await reply(inter, cool.delete, CFG, arg, uid, roles_of(inter))
     if act == "again":
         return await reply(inter, cool.again, CFG, arg, uid, ch)
+    if act == "cal":
+        return await send_month(inter)
 
 
 @client.event
@@ -246,6 +253,10 @@ async def scheduler():
 
 async def cool_loop():
     await client.wait_until_ready()
+    try:  # 켜질 때 일정표를 1번 다시 그림 (버튼이 바뀌었으면 기존 메시지에 반영)
+        await work(cool.refresh_board, CFG)
+    except Exception:
+        logging.exception("일정표 갱신 실패")
     while not client.is_closed():
         try:
             await work(cool.due, CFG)

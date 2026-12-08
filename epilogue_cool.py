@@ -6,7 +6,7 @@
 - 버튼판의 레이드 버튼 → 같이 들어간 사람 고르기 → 채널에 파티 카드 1개 (멘션 알림 없음)
   · 혼테일처럼 길드 전체가 가는 레이드(all)는 사람 고르기 없이 바로 기록
 - 다시 입장 가능해지는 시각에 그 카드에 답글로 1번 알림. 🔔 알림 받기를 누른 사람만 멘션 (기본은 아무도 안 받음)
-- 주간 일정표: 고정 메시지 1개를 봇이 고쳐 씀. 월간 달력은 /달력 (이미지, 나에게만)
+- 주간 일정표: 고정 메시지 1개를 봇이 고쳐 씀. 월간 달력은 /달력 또는 일정표의 [📅 이번 달 달력] 버튼 (이미지, 누른 사람에게만)
 - 개인 DM은 보내지 않음
 
 기록: state["raid"] = {"seq": n, "parties": {pid: {...}}, "board": {"ch", "msg", "day"}}
@@ -261,7 +261,14 @@ def weekly(cfg, parties, now=None):
     if empty:
         lines.append(f"-# {', '.join(empty)}: 없음")
     lines.append(f"-# 시간은 '그때부터 입장 가능' · ✅ 지금 가능 · 갱신 {when(now)}")
-    return {"content": "\n".join(lines)[:1990], "allowed_mentions": {"parse": []}}
+    return {"content": "\n".join(lines)[:1990], "components": BOARD_BUTTONS, "allowed_mentions": {"parse": []}}
+
+
+# 주간 일정표 아래 버튼. custom_id로 처리해서 봇을 다시 켜도 그대로 동작함.
+# 버튼을 바꾸면 BOARD_VER를 올려야 기존 일정표 메시지에 반영됨 (내용이 같으면 수정을 생략하므로)
+BOARD_VER = "2"
+BOARD_BUTTONS = [{"type": 1, "components": [
+    {"type": 2, "style": 1, "custom_id": "raid:cal:", "label": "이번 달 달력", "emoji": {"name": "📅"}}]}]
 
 
 def view(uid):
@@ -446,7 +453,7 @@ def refresh_board(cfg, force=False, now=None):
     if not b or bot.DRY:
         return
     body = weekly(cfg, r["parties"], now)
-    key = body["content"].rsplit("\n", 1)[0]  # 갱신 시각 줄 빼고 같으면 수정 생략
+    key = BOARD_VER + body["content"].rsplit("\n", 1)[0]  # 갱신 시각 줄 빼고 같으면 수정 생략
     if not force and b.get("last") == key:
         return
     try:
