@@ -371,6 +371,15 @@ async def on_thread_create(thread: discord.Thread):
 
 
 @client.event
+async def on_raw_thread_delete(ev: discord.RawThreadDeleteEvent):
+    """파티 스레드를 직접 지우면 그 입장 기록도 지움 (안 그러면 쿨타임이 남아 새 기록이 막힘)."""
+    try:
+        await work(cool.thread_gone, CFG, str(ev.thread_id))
+    except Exception:
+        logging.exception("스레드 삭제 처리 실패")
+
+
+@client.event
 async def on_raw_reaction_add(ev: discord.RawReactionActionEvent):
     if str(ev.channel_id) == CFG["verify_channel_id"] and ev.user_id != client.user.id:
         pending.add("verify")

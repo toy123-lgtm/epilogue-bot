@@ -388,6 +388,34 @@ def record(cfg, key, by, members, ch, at_text=None, now=None):
                   "-# 알림이 필요하면 카드에서 🔔 알림 받기를 눌러 주세요.")
 
 
+def thread_gone(cfg, tid):
+    """누가 파티 스레드를 직접 지웠을 때: 그 스레드의 입장 기록도 지움 (쿨타임·일정에서 빠짐). 지운 기록 수."""
+    st, r = _st()
+    gone = [pid for pid, p in r["parties"].items() if p.get("parent") and p.get("ch") == str(tid)]
+    for pid in gone:
+        r["parties"].pop(pid)
+        bot.log(f"파티 스레드가 삭제돼 입장 기록도 지움: {pid}")
+    if gone:
+        bot.save_state(st)
+        refresh_board(cfg)
+    return len(gone)
+
+
+def prune_gone(cfg):
+    """봇이 꺼져 있을 때 지워진 파티 스레드 정리 (반영 때 1번). 스레드가 없으면(404) 기록도 지움."""
+    _, r = _st()
+    n = 0
+    for p in list(r["parties"].values()):
+        if not p.get("parent"):
+            continue
+        try:
+            if bot.api("GET", f"/channels/{p['ch']}") is None:  # 404 = 지워진 스레드
+                n += thread_gone(cfg, p["ch"])
+        except RuntimeError:
+            pass
+    return n
+
+
 def migrate_private(cfg):
     """비공개 스레드 기능 전에 채널에 공개로 올라간 카드를 파티원 전용 스레드로 옮김 (기록·🔔 신청 그대로).
     새 스레드에 카드를 다시 올리고 채널의 예전 카드는 지움. 스레드를 못 만들면 그대로 둠. 옮긴 개수 반환."""
