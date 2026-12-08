@@ -3,6 +3,7 @@
 
 - 분배 체크리스트 버튼 [철수 보냄]을 누르면 바로 체크 (글쓴이·운영진만)
 - /미지급 : 누른 사람의 아직 못 받은/안 보낸 분배금 목록 (본인에게만 보임)
+- 레이드 입장 쿨타임: 입장 버튼·/입장 으로 기록하면 7일 뒤 다시 입장 가능할 때 DM 알림 (/쿨타임, /입장취소, /입장버튼)
 - 기존 epilogue_bot.py auto 작업을 2분마다 실행, 새 분배금 글·가입 인증 반응은 바로 처리
 
 실행: python epilogue_live.py epilogue_config.json
@@ -19,6 +20,7 @@ import discord
 from discord import app_commands
 
 import epilogue_bot as bot
+import epilogue_cool as cool
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 CFG_PATH = sys.argv[1] if len(sys.argv) > 1 else "epilogue_config.json"
@@ -60,11 +62,66 @@ async def cmd_unpaid(inter: discord.Interaction):
                                       allowed_mentions=discord.AllowedMentions.none())
 
 
+_, RAIDS = cool.conf(CFG)
+RAID_CHOICES = [app_commands.Choice(name=f"{r['emoji']} {r['name']}", value=k) for k, r in RAIDS.items()]
+NONE = discord.AllowedMentions.none()
+
+
+async def reply(inter, fn, *args):
+    """기록 파일 작업이 밀려 있어도 3초 제한에 안 걸리게 먼저 응답 예약 후 결과 전송 (나에게만 보임)."""
+    await inter.response.defer(ephemeral=True, thinking=True)
+    try:
+        text = await work(fn, *args)
+    except Exception as e:
+        logging.exception("처리 실패")
+        text = f"처리 중 오류가 났어요: {str(e)[:150]}"
+    await inter.followup.send(text, ephemeral=True, allowed_mentions=NONE)
+
+
+@tree.command(name="입장", description="레이드 입장 기록 → 7일 뒤 다시 들어갈 수 있을 때 DM 알림", guild=GUILD)
+@app_commands.describe(레이드="입장한 레이드", 시각="비우면 지금. 예: 21:30, 어제 21:30, 12/8 21:30, 30분전")
+@app_commands.choices(레이드=RAID_CHOICES)
+async def cmd_enter(inter: discord.Interaction, 레이드: app_commands.Choice[str], 시각: str = ""):
+    await reply(inter, cool.record, CFG, str(inter.user.id), 레이드.value, 시각)
+
+
+@tree.command(name="쿨타임", description="내 레이드별 다음 입장 가능 시각 (나에게만 보여요)", guild=GUILD)
+async def cmd_cool(inter: discord.Interaction):
+    await reply(inter, cool.listing, CFG, str(inter.user.id))
+
+
+@tree.command(name="입장취소", description="레이드 입장 기록과 알림 지우기", guild=GUILD)
+@app_commands.choices(레이드=RAID_CHOICES)
+async def cmd_cancel(inter: discord.Interaction, 레이드: app_commands.Choice[str]):
+    await reply(inter, cool.cancel, CFG, str(inter.user.id), 레이드.value)
+
+
+@tree.command(name="입장버튼", description="(운영진) 이 채널에 레이드 입장 기록 버튼판 올리기", guild=GUILD)
+@app_commands.default_permissions(manage_guild=True)
+async def cmd_panel(inter: discord.Interaction):
+    def post():
+        bot.api("POST", f"/channels/{inter.channel_id}/messages", cool.panel(CFG))
+        return "버튼판을 올렸어요. 고정(핀)해 두면 찾기 쉬워요."
+    await reply(inter, post)
+
+
+async def on_cool_button(inter, cid):
+    uid = str(inter.user.id)
+    parts = cid.split(":")
+    if parts[1] == "list":
+        return await reply(inter, cool.listing, CFG, uid)
+    fn = {"in": cool.record, "snooze": cool.snooze, "stop": cool.cancel}.get(parts[1])
+    if fn and len(parts) == 3:
+        await reply(inter, fn, CFG, uid, parts[2])
+
+
 @client.event
 async def on_interaction(inter: discord.Interaction):
     if inter.type != discord.InteractionType.component:
         return
     cid = (inter.data or {}).get("custom_id", "")
+    if cid.startswith("cool:"):
+        return await on_cool_button(inter, cid)
     if not cid.startswith("dist:"):
         return
     await inter.response.defer()  # 3초 안에 응답 (화면 갱신은 바로 뒤에)
@@ -119,6 +176,16 @@ async def scheduler():
                 return
 
 
+async def cool_loop():
+    await client.wait_until_ready()
+    while not client.is_closed():
+        try:
+            await work(cool.due, CFG)
+        except Exception:
+            logging.exception("쿨타임 알림 실패")
+        await asyncio.sleep(60)
+
+
 @client.event
 async def setup_hook():
     try:
@@ -126,6 +193,7 @@ async def setup_hook():
     except discord.HTTPException as e:  # 명령 등록 권한(applications.commands)이 없어도 버튼·주기 작업은 계속
         logging.error("/미지급 등록 실패: %s", e)
     client.loop.create_task(scheduler())
+    client.loop.create_task(cool_loop())
 
 
 @client.event
