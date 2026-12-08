@@ -655,7 +655,9 @@ def extra_forum(cfg, key):
     kws = cfg.get("unpaid_tag_keywords", ["미지급", "일부지급"])
     unpaid = next((t["id"] for t in tags if kws[0] in t["name"]), None)
     em = x["emoji"].replace("\ufe0f", "")
-    kind = next((t["id"] for t in tags if (em and em in t["name"].replace("\ufe0f", "")) or x["name"] in t["name"]), None)
+    kind = (next((t["id"] for t in tags if (em and em in t["name"].replace("\ufe0f", ""))
+                  or x["name"] in t["name"] or (t["name"].strip() and t["name"].strip() in x["name"])), None)
+            or next((t["id"] for t in tags if t["name"].strip() == "기타"), None))  # 맞는 태그가 없으면 '기타' 태그
     return f, [t for t in (unpaid, kind) if t]
 
 

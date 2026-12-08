@@ -529,6 +529,17 @@ class ExtraPostTest(Base):
         self.assertIn("1900만", self.d.msgs[(tid, tid)]["content"])
         self.assertEqual(cool.extra_fields(tid)["drop"], "목걸이 6000만")
 
+    def test_extra_tags_match_real_names(self):
+        """실제 기타-분배금 포럼 태그: 길드대항전·혼테일·웨딩·기타 (네오도쿄 태그는 아직 없음 → 기타)."""
+        import epilogue_cool as cool
+        self.d.forum["name"] = "🎁 기타-분배금"
+        self.d.forum["available_tags"] += [{"id": "w", "name": "길드대항전"}, {"id": "h", "name": "혼테일"},
+                                           {"id": "e", "name": "웨딩"}, {"id": "g", "name": "기타"}]
+        self.assertEqual(cool.extra_forum(self.cfg, "wedding")[1], [TAG_UNPAID, "e"])
+        self.assertEqual(cool.extra_forum(self.cfg, "war")[1], [TAG_UNPAID, "w"])
+        self.assertEqual(cool.extra_forum(self.cfg, "neotokyo")[1], [TAG_UNPAID, "g"])
+        self.assertEqual(cool.extra_forum(self.cfg, "etc")[1], [TAG_UNPAID, "g"])
+
     def test_extra_needs_people_and_forum(self):
         import epilogue_cool as cool
         self.assertIn("1명 이상", cool.extra_post(self.cfg, "war", AUTHOR, [AUTHOR], {}))
