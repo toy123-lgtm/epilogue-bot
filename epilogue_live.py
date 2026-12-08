@@ -184,7 +184,8 @@ class PostModal(discord.ui.Modal, title="분배글"):
         self.submit = submit  # 기타 분배용: (inter, fields)를 받는 함수. 없으면 입장 카드 분배글
         self.inputs = {}
         specs = (("drop", "드랍템 (한 줄에 하나: 이름 판매금액)", "예: 자쿰투구 1200만 / 혼목 300만 상점 / 장공10 5000만 3%", True),
-                 ("split", "나누는 인원 (비우면 태그된 사람 + 나)", "외부인이 있으면 숫자로: 예) 6", False),
+                 ("guests", "외부인 (디스코드에 없는 사람, 쉼표로)", "예: 용병철수, 지나가던궁수", False),
+                 ("split", "나누는 인원 (비우면 나 + 태그 + 외부인)", "직접 정하려면 숫자: 예) 6", False),
                  ("each", "1인당 분배금 (비우면 자동 계산)", "수수료 5%·상점 0%를 빼고 나누는 인원으로 나눠요", False),
                  ("memo", "메모 (사람별 금액이 다르면 여기에)", "예: 홍길동 250만, 나머지 200만", True))
         for k, label, ph, para in specs:
@@ -290,16 +291,47 @@ async def on_interaction(inter: discord.Interaction):
         return await on_extra_button(inter)
     if not cid.startswith("dist:"):
         return
-    await inter.response.defer()  # 3초 안에 응답 (화면 갱신은 바로 뒤에)
+    # 기록만 바꾸고(디스코드 호출 없음) 버튼 응답으로 바로 화면을 바꾼 뒤, 태그 변경 등은 뒤에서 처리
     roles = [str(r.id) for r in getattr(inter.user, "roles", [])]
+    tid, mid = str(inter.channel_id), str(inter.message.id)
+    job = asyncio.ensure_future(work(bot.dist_click, CFG, tid, mid, int(cid.split(":")[1]), str(inter.user.id), roles))
+    done, _ = await asyncio.wait({job}, timeout=2.0)
+    if not done:  # 다른 작업이 밀려 있으면 3초 제한에 안 걸리게 먼저 응답 예약
+        await inter.response.defer()
     try:
-        ok, note = await work(bot.dist_toggle, CFG, str(inter.channel_id), str(inter.message.id),
-                              int(cid.split(":")[1]), str(inter.user.id), roles)
+        ok, note, body = await job
     except Exception as e:
         logging.exception("버튼 처리 실패")
-        ok, note = False, f"처리 중 오류가 났어요: {str(e)[:150]}"
-    if note:
-        await inter.followup.send(note, ephemeral=True)
+        ok, note, body = False, f"처리 중 오류가 났어요: {str(e)[:150]}", None
+    if ok and body:
+        view = raw_view(body.get("components"))
+        if inter.response.is_done():
+            await inter.edit_original_response(content=body["content"], view=view, allowed_mentions=NONE)
+        else:
+            await inter.response.edit_message(content=body["content"], view=view, allowed_mentions=NONE)
+        try:
+            await work(bot.dist_after, CFG, tid, mid)
+        except Exception:
+            logging.exception("체크리스트 후속 처리 실패")
+    elif note:
+        if inter.response.is_done():
+            await inter.followup.send(note, ephemeral=True)
+        else:
+            await inter.response.send_message(note, ephemeral=True)
+    elif not inter.response.is_done():
+        await inter.response.defer()
+
+
+def raw_view(rows):
+    """체크리스트 버튼(dict)을 discord.py 화면으로. 누르면 on_interaction에서 custom_id로 처리."""
+    if not rows:
+        return None
+    v = discord.ui.View(timeout=None)
+    for r, row in enumerate(rows):
+        for c in row["components"]:
+            v.add_item(discord.ui.Button(style=discord.ButtonStyle(c.get("style", 2)), label=c.get("label"),
+                                         custom_id=c["custom_id"], row=r))
+    return v
 
 
 @client.event

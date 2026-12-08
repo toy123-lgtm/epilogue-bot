@@ -513,7 +513,22 @@ def forum_for(cfg, key):
     return f, [t for t in (unpaid, kind) if t]
 
 
-POST_FIELDS = (("drop", "드랍템"), ("split", "나누는 인원"), ("each", "1인당 분배금"), ("memo", "메모"))
+POST_FIELDS = (("drop", "드랍템"), ("guests", "외부인"), ("split", "나누는 인원"), ("each", "1인당 분배금"), ("memo", "메모"))
+
+
+def guests(f):
+    """외부인 칸: 쉼표·줄바꿈으로 구분한 이름 (디스코드에 없는 용병 등). 최대 10명, 이름 30자."""
+    out = []
+    for g in re.split(r"[,，\n]+", (f or {}).get("guests") or ""):
+        g = re.sub(r"[<>@`*_~|]", "", g).strip()[:30]
+        if g and g not in out:
+            out.append(g)
+    return out[:10]
+
+
+def targets(others, f):
+    """체크리스트 대상: 태그한 사람 + 외부인('x:이름')."""
+    return list(others) + [f"x:{g}" for g in guests(f)]
 FEE = 5  # 기본 판매 수수료(%). 상점 판매는 0
 
 
@@ -580,7 +595,8 @@ def post_body(cfg, p, uid, f):
 
 
 def _body(head, uid, others, f, how):
-    n = len(others) + 1  # 기본: 정산하는 사람 포함 태그된 파티 전체로 나눔
+    gs = guests(f)
+    n = len(others) + len(gs) + 1  # 기본: 정산하는 사람 + 태그된 사람 + 외부인
     m = re.search(r"\d+", f.get("split") or "")
     custom = bool(m) and 0 < int(m[0]) <= 100
     if custom:  # 외부인(태그 안 된 손님)이 있으면 나누는 인원을 직접 지정
@@ -596,7 +612,7 @@ def _body(head, uid, others, f, how):
     lines.append("1인당 분배금: " + (f"**{own}**" if own else f"**{meso(each)}** (자동 계산)" if each else "미정"))
     memo = (f.get("memo") or "").strip()
     lines.append(f"메모: {memo}" if memo else "메모: -")
-    lines += ["받을 사람: " + " ".join(f"<@{u}>" for u in others),
+    lines += ["받을 사람: " + " ".join(f"<@{u}>" for u in others) + (" · 외부: " + ", ".join(gs) if gs else ""),
               f"-# 봇이 대신 올린 글이에요. 내용은 정산하는 사람이 {how} 고칠 수 있어요. "
               "사람마다 금액이 다르면 메모에 적고, 보낸 뒤 아래 [이름 보냄]을 눌러 주세요."]
     return "\n".join(lines)[:1990]
@@ -629,13 +645,14 @@ def make_post(cfg, pid, uid, roles, fields=None):
                 return f"분배글을 못 고쳤어요: {str(e)[:120]}"
         p["post_f"] = fields
         bot.save_state(st)
+        bot.dist_retarget(cfg, tid, targets([u for u in p["members"] if u != (p.get("post_by") or uid)], fields))
         return f"✏️ 분배글 내용을 고쳤어요: <#{tid}>"
     if p["members"] == "all":
         return "길드 전체 레이드는 받는 사람이 정해져 있지 않아 분배글을 직접 올려 주세요."
     if not can_edit(cfg, p, uid, roles):
         return "기록한 사람·파티원·운영진만 분배글을 만들 수 있어요."
     content, others = post_body(cfg, p, uid, fields)
-    if not others:
+    if not targets(others, fields):
         return "같이 간 파티원이 없어 분배글을 만들 필요가 없어요."
     forum, tags = forum_for(cfg, p["raid"])
     if not forum:
@@ -644,7 +661,7 @@ def make_post(cfg, pid, uid, roles, fields=None):
     if bot.DRY:
         bot.log(f"분배글 미리보기 ({forum.get('name')}): {title}\n{content}")
         return "미리보기 모드라 글을 올리지 않았어요."
-    tid, err = _create(st, forum, tags, title, content, uid, others)
+    tid, err = _create(st, forum, tags, title, content, uid, targets(others, fields))
     if err:
         return err
     p["post"], p["post_by"], p["post_f"] = tid, uid, fields
@@ -722,9 +739,9 @@ def extra_post(cfg, key, uid, members, fields, now=None):
     if key not in extras(cfg):
         return "모르는 콘텐츠예요."
     others = [u for u in dict.fromkeys(str(m) for m in members) if u != uid][:40]
-    if not others:
-        return "받을 사람을 1명 이상 골라 주세요. (나는 자동으로 빠져요)"
     fields = {k: (fields or {}).get(k, "") for k, _ in POST_FIELDS}
+    if not targets(others, fields):
+        return "받을 사람을 1명 이상 골라 주세요. (나는 자동으로 빠져요)"
     name, day = extra_head(cfg, key, now)
     content = _body(f"💰 **{name} 분배금** · {day}", uid, others, fields, "글의 [✏️ 내용 고치기]를 눌러")
     forum, tags = extra_forum(cfg, key)
@@ -735,7 +752,7 @@ def extra_post(cfg, key, uid, members, fields, now=None):
         bot.log(f"기타 분배글 미리보기 ({forum.get('name')}): {title}\n{content}")
         return "미리보기 모드라 글을 올리지 않았어요."
     st, _ = _st()
-    tid, err = _create(st, forum, tags, title, content, uid, others, EDIT_BTN)
+    tid, err = _create(st, forum, tags, title, content, uid, targets(others, fields), EDIT_BTN)
     if err:
         return err
     st.setdefault("xdist", {})[tid] = {"key": key, "by": uid, "others": others, "f": fields, "day": day}
@@ -770,6 +787,7 @@ def extra_edit(cfg, tid, uid, roles, fields):
             return f"분배글을 못 고쳤어요: {str(e)[:120]}"
     x["f"] = fields
     bot.save_state(st)
+    bot.dist_retarget(cfg, tid, targets(x["others"], fields))
     return f"✏️ 분배글 내용을 고쳤어요: <#{tid}>"
 
 

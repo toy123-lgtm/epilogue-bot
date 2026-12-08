@@ -373,7 +373,8 @@ def dist_render(rec):
         lines = [head]
         mine = sorted((x for x in items if x["m"] == i), key=lambda x: x["s"])
         for x in mine:
-            mark = f"✅ <@{x['u']}> ({kst_str(x['t'])})" if x.get("t") else f"⬜ <@{x['u']}>"
+            who = f"**{x['u'][2:]}** (외부)" if x["u"].startswith("x:") else f"<@{x['u']}>"
+            mark = f"✅ {who} ({kst_str(x['t'])})" if x.get("t") else f"⬜ {who}"
             lines.append(mark if rec.get("btn") else f"{LETTERS[x['s']]} {mark}")
         if not mine:
             lines.append("(이 메시지의 대상은 원글 수정으로 빠졌어요)")
@@ -408,6 +409,9 @@ def dist_names(cfg, rec):
     for x in rec["items"]:
         if x.get("n"):
             continue
+        if x["u"].startswith("x:"):  # 외부인(디스코드 멤버 아님): 적은 이름 그대로
+            x["n"] = x["u"][2:]
+            continue
         m = api("GET", f"/guilds/{cfg['guild_id']}/members/{x['u']}") or {}
         u = m.get("user") or {}
         name = m.get("nick") or u.get("global_name") or u.get("username") or "?"
@@ -430,31 +434,90 @@ def dist_finish(cfg, rec, tid, now, forum_cache):
     return changed
 
 
-def dist_toggle(cfg, tid, mid, slot, uid, role_ids):
-    """체크리스트 버튼 눌림 처리 (상시 봇에서 호출). (성공 여부, 누른 사람에게만 보일 안내) 반환."""
+def dist_click(cfg, tid, mid, slot, uid, role_ids):
+    """체크리스트 버튼 눌림: 기록만 바꾸고 저장 (디스코드 호출 없음 → 바로 화면에 반영할 수 있게).
+    (성공 여부, 누른 사람에게만 보일 안내, 누른 메시지의 새 본문)"""
     st = load_state()
     rec = st.get("dist", {}).get("threads", {}).get(tid)
     if not rec or rec.get("off") or not rec.get("items") or mid not in rec.get("msgs", []):
-        return False, "이 체크리스트는 이제 추적하지 않아요. 포럼 글 태그를 직접 바꿔 주세요."
+        return False, "이 체크리스트는 이제 추적하지 않아요. 포럼 글 태그를 직접 바꿔 주세요.", None
     if uid != rec["author"] and not set(cfg["staff_role_ids"]) & set(role_ids):
-        return False, "글쓴이·운영진만 체크할 수 있어요."
+        return False, "글쓴이·운영진만 체크할 수 있어요.", None
     i = rec["msgs"].index(mid)
     x = next((x for x in rec["items"] if x["m"] == i and x["s"] == slot), None)
     if not x:
-        return False, "원글 수정으로 대상에서 빠진 사람이에요."
-    now = int(time.time() * 1000)
-    x["t"] = None if x.get("t") else now
+        return False, "원글 수정으로 대상에서 빠진 사람이에요.", None
+    x["t"] = None if x.get("t") else int(time.time() * 1000)
     log(f"{tid}: 버튼 체크 {'완료' if x['t'] else '취소'}")
     if DRY:
-        return True, None
+        return True, None, None
+    save_state(st)
+    return True, None, dist_body(rec, i)
+
+
+def dist_after(cfg, tid, mid):
+    """버튼 화면을 바꾼 뒤 뒤에서: 같은 글의 다른 체크리스트 메시지(완료 개수) 갱신, 완료 태그 변경."""
+    st = load_state()
+    rec = st.get("dist", {}).get("threads", {}).get(tid)
+    if not rec or DRY:
+        return
+    bodies = dist_render(rec)
+    for j, m in enumerate(rec["msgs"]):
+        if m and m != mid:
+            thread_call(tid, "PATCH", f"/channels/{tid}/messages/{m}", dist_body(rec, j, bodies))
+    if dist_finish(cfg, rec, tid, int(time.time() * 1000), {}):
+        save_state(st)
+
+
+def dist_retarget(cfg, tid, ids):
+    """봇이 대신 올린 분배글의 내용을 고쳐 대상(외부인 등)이 바뀌었을 때 체크리스트도 맞춤.
+    빠진 사람은 지우고 새 사람은 자리 배정 후 메시지 갱신·추가. 체크한 기록은 남은 사람 그대로."""
+    st = load_state()
+    rec = st.get("dist", {}).get("threads", {}).get(tid)
+    if not rec or rec.get("off"):
+        return
+    owner = rec.get("owner")
+    ids = [u for u in dict.fromkeys(ids) if u != owner]
+    if rec.get("new") or rec.get("none"):  # 아직 체크리스트 전: 다음 distribute 때 반영
+        rec["ids"] = ids
+        if rec.get("none"):
+            threads = st["dist"]["threads"]
+            threads[tid] = {"forum": rec["forum"], "new": True, "owner": owner, "ids": ids}
+        save_state(st)
+        return
+    have = [x["u"] for x in rec["items"]]
+    gone = [x for x in rec["items"] if x["u"] not in ids]
+    new = [u for u in ids if u not in have]
+    if not gone and not new:
+        return
+    for x in gone:
+        rec["items"].remove(x)
+    for u in new:
+        dist_place(rec, u)
+    if rec.get("btn") and not DRY:
+        dist_names(cfg, rec)
+    log(f"{tid}: 분배 대상 변경 (추가 {len(new)}, 제외 {len(gone)})")
+    if DRY:
+        return
     save_state(st)
     bodies = dist_render(rec)
-    for j, m in enumerate(rec["msgs"]):  # 완료 개수가 모든 메시지 머리말에 있으므로 전부 갱신
-        if m:
-            thread_call(tid, "PATCH", f"/channels/{tid}/messages/{m}", dist_body(rec, j, bodies))
-    if dist_finish(cfg, rec, tid, now, {}):
+    for i, mid in enumerate(rec["msgs"]):
+        if mid:
+            thread_call(tid, "PATCH", f"/channels/{tid}/messages/{mid}", dist_body(rec, i, bodies))
+        else:
+            rec["msgs"][i] = thread_call(tid, "POST", f"/channels/{tid}/messages", dist_body(rec, i, bodies))["id"]
+            save_state(st)
+    if dist_finish(cfg, rec, tid, int(time.time() * 1000), {}):
         save_state(st)
-    return True, None
+
+
+def dist_toggle(cfg, tid, mid, slot, uid, role_ids):
+    """체크리스트 버튼 눌림 처리 (화면 갱신까지 한 번에). (성공 여부, 누른 사람에게만 보일 안내)"""
+    ok, note, body = dist_click(cfg, tid, mid, slot, uid, role_ids)
+    if ok and body:
+        thread_call(tid, "PATCH", f"/channels/{tid}/messages/{mid}", body)
+        dist_after(cfg, tid, mid)
+    return ok, note
 
 
 def my_unpaid(uid):
