@@ -526,17 +526,30 @@ def delete(cfg, pid, uid, roles):
             note = "내 기록을 뺐어요. 남은 파티원이 없어 카드도 지웠어요."
     bot.save_state(st)
     if whole:
-        if p.get("msg") and not bot.DRY:
-            try:
-                bot.thread_call(p["ch"], "DELETE", f"/channels/{p['ch']}/messages/{p['msg']}")
-                if p.get("parent"):  # 파티 스레드는 보관 처리 (목록에서 숨김)
-                    bot.api("PATCH", f"/channels/{p['ch']}", {"archived": True})
-            except RuntimeError:
-                pass
+        if not bot.DRY:
+            _remove_card(p)
     else:
         _edit_card(cfg, pid, p)
     refresh_board(cfg)
     return note
+
+
+def _remove_card(p):
+    """기록이 지워진 뒤(저장 먼저) 카드 정리. 파티 스레드면 스레드째 삭제, 안 되면(권한 등) 카드만 지우고 스레드 보관."""
+    if p.get("parent"):
+        try:
+            bot.api("DELETE", f"/channels/{p['ch']}")
+            return
+        except RuntimeError as e:
+            bot.log(f"파티 스레드 삭제 실패 → 카드만 지우고 보관 ({str(e)[:80]})")
+    if not p.get("msg"):
+        return
+    try:
+        bot.thread_call(p["ch"], "DELETE", f"/channels/{p['ch']}/messages/{p['msg']}")
+        if p.get("parent"):
+            bot.api("PATCH", f"/channels/{p['ch']}", {"archived": True})
+    except RuntimeError:
+        pass
 
 
 # ---------- 분배금 포럼 글 ----------
