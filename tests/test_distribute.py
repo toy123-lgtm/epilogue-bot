@@ -454,7 +454,7 @@ class RaidPostTest(Base):
     def test_post_then_checklist_owned_by_clicker(self):
         self.d.forum["name"] = "🔥 카쿰-분배금"
         cool = self.party([AUTHOR, "20", "21"])
-        note = cool.make_post(self.cfg, "p1", AUTHOR, [], "120만", "자쿰투구 판매")
+        note = cool.make_post(self.cfg, "p1", AUTHOR, [], {"drop": "자쿰투구"})
         tid = next(t for t in self.d.threads if self.d.threads[t].get("name"))
         self.assertIn(f"<#{tid}>", note)
         th = self.d.threads[tid]
@@ -462,10 +462,17 @@ class RaidPostTest(Base):
         self.assertIn("🔥 자쿰", th["name"])
         starter = self.d.msgs[(tid, tid)]["content"]
         self.assertIn("<@20> <@21>", starter)
-        self.assertIn("120만", starter)
+        self.assertIn("드랍템: 자쿰투구", starter)
+        self.assertIn("1인당 분배금: 미정", starter)  # 금액 자동 계산 없음
         self.assertNotIn(f"받을 사람: <@{AUTHOR}>", starter)
-        # 두 번째 누르면 새 글 없이 링크만
-        self.assertIn("이미 만든", cool.make_post(self.cfg, "p1", "20", []))
+        # 다른 파티원이 누르면 새 글 없이 링크만, 올린 사람은 내용 고치기
+        self.assertIn("이미 만든", cool.make_post(self.cfg, "p1", "20", [], {"each": "1억"}))
+        self.assertEqual(cool.post_fields("p1")["drop"], "자쿰투구")
+        self.assertIn("고쳤어요", cool.make_post(self.cfg, "p1", AUTHOR, [],
+                                               {"drop": "자쿰투구", "sale": "600만", "memo": "<@20> 250만, <@21> 350만"}))
+        starter = self.d.msgs[(tid, tid)]["content"]
+        self.assertIn("판매 금액: 600만", starter)
+        self.assertIn("<@21> 350만", starter)
         self.assertEqual(sum(1 for t in self.d.threads.values() if t.get("name")), 1)
 
         bot.distribute(self.cfg)

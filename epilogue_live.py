@@ -170,19 +170,28 @@ class TimeModal(discord.ui.Modal, title="입장 시각 수정"):
         await reply(inter, cool.set_time, CFG, self.pid, str(inter.user.id), roles_of(inter), str(self.at.value))
 
 
-class PostModal(discord.ui.Modal, title="분배글 만들기"):
-    """입장 카드의 [📝 분배글 만들기]. 비워도 되고, 적으면 글 본문에 들어감."""
-    amount = discord.ui.TextInput(label="1인당 분배금 (비워도 돼요)", placeholder="예: 120만", required=False, max_length=40)
-    memo = discord.ui.TextInput(label="메모 (판매 내역 등, 비워도 돼요)", style=discord.TextStyle.paragraph,
-                                required=False, max_length=500)
+class PostModal(discord.ui.Modal, title="분배글"):
+    """입장 카드의 [📝 분배글 만들기/고치기]. 다 비워도 되고(미정으로 올라감), 나중에 다시 눌러 고칠 수 있음.
+    금액 계산은 하지 않음: 드랍템마다 분배금이 달라서 정산하는 사람이 직접 적음."""
 
-    def __init__(self, pid):
+    def __init__(self, pid, old):
         super().__init__()
         self.pid = pid
+        self.inputs = {}
+        specs = (("drop", "드랍템", "예: 자쿰투구, 혼목", False),
+                 ("sale", "판매 금액", "예: 1200만 (아직이면 비워 두세요)", False),
+                 ("each", "1인당 분배금", "예: 200만 / 사람마다 다르면 메모에", False),
+                 ("memo", "메모 (사람별 금액이 다르면 여기에)", "예: 홍길동 250만, 나머지 200만", True))
+        for k, label, ph, para in specs:
+            ti = discord.ui.TextInput(label=label, placeholder=ph, required=False, default=old.get(k) or None,
+                                      max_length=600 if para else 80,
+                                      style=discord.TextStyle.paragraph if para else discord.TextStyle.short)
+            self.inputs[k] = ti
+            self.add_item(ti)
 
     async def on_submit(self, inter):
-        await reply(inter, cool.make_post, CFG, self.pid, str(inter.user.id), roles_of(inter),
-                    str(self.amount.value or ""), str(self.memo.value or ""))
+        fields = {k: str(v.value or "") for k, v in self.inputs.items()}
+        await reply(inter, cool.make_post, CFG, self.pid, str(inter.user.id), roles_of(inter), fields)
         pending.add("distribute")  # 체크리스트 바로 달기
         wake.set()
 
@@ -199,7 +208,7 @@ async def on_raid_button(inter, cid):
     if act == "time":
         return await inter.response.send_modal(TimeModal(arg))
     if act == "post":
-        return await inter.response.send_modal(PostModal(arg))
+        return await inter.response.send_modal(PostModal(arg, cool.post_fields(arg)))
     if act in ("sub", "unsub"):
         return await reply(inter, cool.subscribe, CFG, arg, uid, act == "sub")
     if act == "del":

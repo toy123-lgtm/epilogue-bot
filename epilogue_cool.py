@@ -231,7 +231,7 @@ def card(cfg, pid, p):
             {"type": 2, "style": 2, "custom_id": f"raid:time:{pid}", "label": "시각 수정", "emoji": {"name": "🕘"}},
             {"type": 2, "style": 4, "custom_id": f"raid:del:{pid}", "label": "내 기록 빼기"}]
     if p["members"] != "all":
-        btns.insert(2, {"type": 2, "style": 1, "custom_id": f"raid:post:{pid}", "label": "분배글 만들기",
+        btns.insert(2, {"type": 2, "style": 1, "custom_id": f"raid:post:{pid}", "label": "분배글 고치기" if p.get("post") else "분배글 만들기",
                         "emoji": {"name": "📝"}})
     return {"content": body[:1990], "components": [{"type": 1, "components": btns}],
             "allowed_mentions": {"parse": []}}
@@ -469,33 +469,55 @@ def forum_for(cfg, key):
     return f, [t for t in (unpaid, kind) if t]
 
 
-def post_body(cfg, p, uid, amount="", memo=""):
+POST_FIELDS = (("drop", "드랍템"), ("sale", "판매 금액"), ("each", "1인당 분배금"), ("memo", "메모"))
+
+
+def post_body(cfg, p, uid, f):
+    """분배글 본문. 금액 계산은 하지 않음 (드랍템마다 달라서 정산하는 사람이 직접 적음). 빈 칸은 '미정'."""
     others = [u for u in p["members"] if u != uid]
-    lines = [f"💰 **{label(cfg, p['raid'])} 분배금** · 입장 {when(p['at'])}",
-             f"정산: <@{uid}>"]
-    if amount.strip():
-        lines.append(f"1인당: **{amount.strip()}**")
-    if memo.strip():
-        lines.append(memo.strip())
-    lines += [f"받을 사람: " + " ".join(f"<@{u}>" for u in others),
-              "-# 입장 기록 카드에서 봇이 대신 올린 글이에요. 금액·판매 내역은 댓글로 적고, "
-              "보낸 뒤 아래 체크리스트에서 [이름 보냄]을 눌러 주세요 (정산·운영진만)."]
+    lines = [f"💰 **{label(cfg, p['raid'])} 분배금** · 입장 {when(p['at'])}", f"정산: <@{uid}>"]
+    for k, name in POST_FIELDS:
+        v = (f.get(k) or "").strip()
+        lines.append(f"{name}: " + (v if v else ("-" if k == "memo" else "미정")))
+    lines += ["받을 사람: " + " ".join(f"<@{u}>" for u in others),
+              "-# 입장 기록 카드에서 봇이 대신 올린 글이에요. 내용은 정산하는 사람이 카드의 [📝 분배글]을 "
+              "다시 눌러 고칠 수 있어요. 사람마다 금액이 다르면 메모에 적고, 보낸 뒤 아래 [이름 보냄]을 눌러 주세요."]
     return "\n".join(lines)[:1990], others
 
 
-def make_post(cfg, pid, uid, roles, amount="", memo=""):
-    """입장 카드의 '분배글 만들기'. 파티당 1개만 만들고, 이미 있으면 링크만 알려 줌."""
+def post_fields(pid):
+    """분배글 입력창에 미리 채울 값 (이미 글이 있으면 그 내용)."""
+    _, r = _st()
+    return dict((r["parties"].get(pid) or {}).get("post_f") or {})
+
+
+def make_post(cfg, pid, uid, roles, fields=None):
+    """입장 카드의 '분배글'. 파티당 1개. 이미 있으면 올린 사람·운영진은 내용을 고치고, 다른 사람은 링크만."""
+    fields = {k: (fields or {}).get(k, "") for k, _ in POST_FIELDS}
     st, r = _st()
     p = r["parties"].get(pid)
     if not p:
         return "지난 기록이라 분배글을 만들 수 없어요. 분배금 포럼에 직접 올려 주세요."
+    staff = bool(set(cfg["staff_role_ids"]) & set(roles or []))
     if p.get("post"):
-        return f"이미 만든 분배글이 있어요: <#{p['post']}>"
+        tid = p["post"]
+        if uid != p.get("post_by") and not staff:
+            return f"이미 만든 분배글이 있어요: <#{tid}> (내용은 올린 사람 <@{p.get('post_by')}>·운영진만 고칠 수 있어요)"
+        content, _ = post_body(cfg, p, p.get("post_by") or uid, fields)
+        if not bot.DRY:
+            try:
+                bot.thread_call(tid, "PATCH", f"/channels/{tid}/messages/{tid}",
+                                {"content": content, "allowed_mentions": {"parse": []}})
+            except RuntimeError as e:
+                return f"분배글을 못 고쳤어요: {str(e)[:120]}"
+        p["post_f"] = fields
+        bot.save_state(st)
+        return f"✏️ 분배글 내용을 고쳤어요: <#{tid}>"
     if p["members"] == "all":
         return "길드 전체 레이드는 받는 사람이 정해져 있지 않아 분배글을 직접 올려 주세요."
     if not can_edit(cfg, p, uid, roles):
         return "기록한 사람·파티원·운영진만 분배글을 만들 수 있어요."
-    content, others = post_body(cfg, p, uid, amount, memo)
+    content, others = post_body(cfg, p, uid, fields)
     if not others:
         return "같이 간 파티원이 없어 분배글을 만들 필요가 없어요."
     forum, tags = forum_for(cfg, p["raid"])
@@ -515,14 +537,15 @@ def make_post(cfg, pid, uid, roles, amount="", memo=""):
             return "봇에게 분배금 포럼 글쓰기 권한이 없어요. 운영진에게 알려 주세요."
         return f"분배글을 못 올렸어요: {str(e)[:120]}"
     tid = th["id"]
-    p["post"] = tid
+    p["post"], p["post_by"], p["post_f"] = tid, uid, fields
     # 분배 체크리스트(epilogue_bot.distribute)가 이 글을 맡도록 등록: 글쓴이는 누른 사람, 대상은 파티원
     st.setdefault("dist", {}).setdefault("threads", {})[tid] = {
         "forum": forum["id"], "new": True, "owner": uid, "ids": others}
     bot.save_state(st)
     _edit_card(cfg, pid, p)
     bot.log(f"분배글 게시: {p['raid']} {tid}")
-    return f"📝 분배글을 올렸어요: <#{tid}>\n-# 곧 체크리스트가 달려요. 금액·판매 내역은 그 글에 댓글로 적어 주세요."
+    return (f"📝 분배글을 올렸어요: <#{tid}>\n-# 곧 체크리스트가 달려요. "
+            "금액이 바뀌면 카드의 [📝 분배글]을 다시 눌러 고쳐 주세요.")
 
 
 def again(cfg, pid, uid, ch, now=None):
