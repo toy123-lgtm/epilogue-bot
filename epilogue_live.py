@@ -136,28 +136,31 @@ async def cmd_board(inter: discord.Interaction):
 
 
 class PickView(discord.ui.View):
-    """레이드 버튼을 누른 사람에게만 보이는 '같이 입장한 사람 고르기'."""
+    """레이드 버튼을 누른 사람에게만 보이는 '같이 입장한 사람 고르기'.
+    custom_id(raid:who:키 / raid:solo:키)로 on_raid_button에서 처리 → 봇을 다시 켜거나 오래 지나도 '응답하지 않았어요'가 안 뜸."""
 
     def __init__(self, key):
-        super().__init__(timeout=600)
-        self.key = key
-        sel = discord.ui.UserSelect(placeholder="같이 입장한 사람 고르기 (나는 자동 포함)", min_values=1, max_values=24)
-        sel.callback = self.picked
-        self.add_item(sel)
-        self.sel = sel
+        super().__init__(timeout=None)
+        sel = discord.ui.UserSelect(placeholder="같이 입장한 사람 고르기 (나는 자동 포함)", min_values=1, max_values=24,
+                                    custom_id=f"raid:who:{key}")
+        btn = discord.ui.Button(label="나 혼자 기록", style=discord.ButtonStyle.secondary, row=1,
+                                custom_id=f"raid:solo:{key}")
+        for it in (sel, btn):
+            it.callback = self.noop
+            self.add_item(it)
 
-    async def picked(self, inter):
-        ids = [str(u.id) for u in self.sel.values if not u.bot]
-        await self.done(inter, ids)
+    async def noop(self, inter):  # 실제 처리는 on_interaction → on_raid_button
+        pass
 
-    @discord.ui.button(label="나 혼자 기록", style=discord.ButtonStyle.secondary, row=1)
-    async def solo(self, inter, _button):
-        await self.done(inter, [])
 
-    async def done(self, inter, ids):
-        await inter.response.edit_message(content="기록 중…", view=None)
-        ok, note = await work(cool.record, CFG, self.key, str(inter.user.id), ids, str(inter.channel_id))
-        await inter.edit_original_response(content=note)
+async def pick_done(inter, key, ids):
+    await inter.response.edit_message(content="기록 중…", view=None)
+    try:
+        ok, note = await work(cool.record, CFG, key, str(inter.user.id), ids, str(inter.channel_id))
+    except Exception as e:
+        logging.exception("입장 기록 실패")
+        note = f"기록 중 오류가 났어요: {str(e)[:150]}"
+    await inter.edit_original_response(content=note)
 
 
 class TimeModal(discord.ui.Modal, title="입장 시각 수정"):
@@ -205,23 +208,27 @@ EXTRA_CHOICES = [app_commands.Choice(name=f"{x['emoji']} {x['name']}", value=k) 
 
 
 class ExtraPickView(discord.ui.View):
-    """/기타분배: 받을 사람 고르기 → 드랍템 입력창."""
+    """/기타분배: 받을 사람 고르기 → 드랍템 입력창. custom_id(xdist:who:키)로 처리해 봇 재시작·시간 경과에도 동작."""
 
     def __init__(self, key):
-        super().__init__(timeout=600)
-        self.key = key
-        sel = discord.ui.UserSelect(placeholder="분배금 받을 사람 고르기 (나는 자동으로 빠져요)", min_values=1, max_values=25)
-        sel.callback = self.picked
+        super().__init__(timeout=None)
+        sel = discord.ui.UserSelect(placeholder="분배금 받을 사람 고르기 (나는 자동으로 빠져요)", min_values=1, max_values=25,
+                                    custom_id=f"xdist:who:{key}")
+        sel.callback = self.noop
         self.add_item(sel)
-        self.sel = sel
 
-    async def picked(self, inter):
-        ids = [str(u.id) for u in self.sel.values if not u.bot]
-        key = self.key
+    async def noop(self, inter):  # 실제 처리는 on_interaction → on_extra_pick
+        pass
 
-        async def submit(minter, fields):
-            await reply(minter, cool.extra_post, CFG, key, str(minter.user.id), ids, fields)
-        await inter.response.send_modal(PostModal("", {}, submit))
+
+async def on_extra_pick(inter, key):
+    data = inter.data or {}
+    bots = {str(k) for k, v in (data.get("resolved") or {}).get("users", {}).items() if v.get("bot")}
+    ids = [str(u) for u in data.get("values", []) if str(u) not in bots]
+
+    async def submit(minter, fields):
+        await reply(minter, cool.extra_post, CFG, key, str(minter.user.id), ids, fields)
+    await inter.response.send_modal(PostModal("", {}, submit))
 
 
 @tree.command(name="기타분배", description="길드대항전·네오도쿄·웨딩파퀘 등 분배금 글을 기타-분배금 포럼에 올리기", guild=GUILD)
@@ -250,6 +257,12 @@ async def on_raid_button(inter, cid):
         return await inter.response.send_message(
             f"{cool.label(CFG, arg)} 같이 입장한 사람을 골라 주세요. 지금 시각으로 기록되고, 카드에서 시각을 고칠 수 있어요.",
             view=PickView(arg), ephemeral=True)
+    if act == "who":
+        ids = [str(u) for u in (inter.data or {}).get("values", [])]
+        bots = {str(k) for k, v in ((inter.data or {}).get("resolved") or {}).get("users", {}).items() if v.get("bot")}
+        return await pick_done(inter, arg, [u for u in ids if u not in bots])
+    if act == "solo":
+        return await pick_done(inter, arg, [])
     if act == "time":
         return await inter.response.send_modal(TimeModal(arg))
     if act == "post":
@@ -271,6 +284,8 @@ async def on_interaction(inter: discord.Interaction):
     cid = (inter.data or {}).get("custom_id", "")
     if cid.startswith("raid:"):
         return await on_raid_button(inter, cid)
+    if cid.startswith("xdist:who:"):
+        return await on_extra_pick(inter, cid.split(":", 2)[2])
     if cid == "xdist:edit":
         return await on_extra_button(inter)
     if not cid.startswith("dist:"):
