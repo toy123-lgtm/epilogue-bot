@@ -30,6 +30,7 @@ DEFAULT_RAIDS = [
     {"key": "cwk", "name": "크림슨우드", "emoji": "🏰", "hours": 168, "color": "#6b4fa0"},
     {"key": "toad", "name": "두꺼비", "emoji": "🐸", "hours": 168, "color": "#3a7d44"},
     {"key": "malay", "name": "말레이시아", "emoji": "🌴", "hours": 168, "color": "#2f6fa1"},
+    {"key": "neotokyo", "name": "네오도쿄", "emoji": "🗼", "hours": 168, "color": "#b0457a"},
     {"key": "horntail", "name": "혼테일", "emoji": "🐉", "hours": 168, "all": True, "color": "#8a6d1e", "hidden": True},
 ]
 WD = "월화수목금토일"
