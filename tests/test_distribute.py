@@ -549,3 +549,42 @@ class ExtraPostTest(Base):
         import epilogue_cool as cool
         self.assertIn("1명 이상", cool.extra_post(self.cfg, "war", AUTHOR, [AUTHOR], {}))
         self.assertIn("포럼을 못 찾", cool.extra_post(self.cfg, "war", AUTHOR, ["20"], {}))
+
+
+class GuestAndClickTest(Base):
+    """외부인(디스코드에 없는 용병) 체크리스트·인원, 버튼 즉시 반영용 dist_click."""
+
+    def test_guests_in_checklist_and_split(self):
+        import epilogue_cool as cool
+        self.d.forum["name"] = "🎁 기타-분배금"
+        note = cool.extra_post(self.cfg, "war", AUTHOR, ["20"],
+                               {"drop": "목걸이 4000만 상점", "guests": "용병철수, <@99>궁수 ,용병철수"})
+        tid = next(t for t in self.d.threads if self.d.threads[t].get("name"))
+        self.assertIn(f"<#{tid}>", note)
+        body = self.d.msgs[(tid, tid)]["content"]
+        self.assertIn("받을 사람: <@20> · 외부: 용병철수, 99궁수", body)
+        self.assertIn("÷ 나누는 인원 4명", body)  # 나 + 태그 1 + 외부 2
+        self.assertIn("1인당 분배금: **1000만**", body)
+        self.cfg["distribute"] = {"buttons": True}
+        bot.distribute(self.cfg)
+        rec = self.st()[tid]
+        self.assertEqual(sorted(x["u"] for x in rec["items"]), ["20", "x:99궁수", "x:용병철수"])
+        cl = self.body(tid)
+        self.assertIn("⬜ **용병철수** (외부)", cl)
+        labels = [c["label"] for row in self.d.msgs[(tid, self.checklist(tid))]["components"] for c in row["components"]]
+        self.assertIn("용병철수 보냄", labels)
+        # 외부인 바꾸기 → 체크리스트도 맞춤
+        cool.extra_edit(self.cfg, tid, AUTHOR, [], {"drop": "목걸이 4000만 상점", "guests": "용병철수, 영희"})
+        rec = self.st()[tid]
+        self.assertEqual(sorted(x["u"] for x in rec["items"]), ["20", "x:영희", "x:용병철수"])
+        self.assertIn("영희", self.body(tid))
+
+        # 버튼: dist_click은 디스코드 호출 없이 새 본문을 돌려줌
+        mid = self.checklist(tid)
+        slot = next(x["s"] for x in rec["items"] if x["u"] == "x:용병철수")
+        self.d.calls.clear()
+        ok, note, body = bot.dist_click(self.cfg, tid, mid, slot, AUTHOR, [])
+        self.assertTrue(ok)
+        self.assertEqual(self.d.calls, [])
+        self.assertIn("✅ **용병철수** (외부)", body["content"])
+        self.assertFalse(bot.dist_click(self.cfg, tid, mid, slot, "20", [])[0])
