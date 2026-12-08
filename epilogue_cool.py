@@ -321,6 +321,9 @@ def record(cfg, key, by, members, ch, at_text=None, now=None):
     else:
         members = list(dict.fromkeys([str(by)] + [str(u) for u in members]))[:25]
     st, r = _st()
+    dup = clash(cfg, r["parties"], key, members, at)
+    if dup:
+        return False, dup
     r["seq"] += 1
     pid = f"p{r['seq']}"
     p = {"raid": key, "at": at, "members": members, "by": str(by), "subs": [], "ch": str(ch), "sent": False}
@@ -334,6 +337,26 @@ def record(cfg, key, by, members, ch, at_text=None, now=None):
     bot.log(f"레이드 기록: {key}")
     return True, (f"{label(cfg, key)} 기록했어요. 다시 입장 가능: **{when(next_at(cfg, p))}부터**\n"
                   "-# 알림이 필요하면 카드에서 🔔 알림 받기를 눌러 주세요.")
+
+
+def clash(cfg, parties, key, members, at):
+    """같은 레이드에 이미 쿨타임 중인 사람이 있으면 안내 문구 (중복 기록 막기). 없으면 None."""
+    for pid, p in parties.items():
+        if p["raid"] != key or abs(at - p["at"]) >= next_at(cfg, p) - p["at"]:  # 쿨타임이 안 겹치면 별개 입장
+            continue
+        if p["members"] == "all" or members == "all":
+            who = "길드 전체"
+        else:
+            both = [u for u in members if u in p["members"]]
+            if not both:
+                continue
+            who = " ".join(f"<@{u}>" for u in both)
+        link = (f" · [카드 보기](https://discord.com/channels/{cfg.get('guild_id')}/{p['ch']}/{p['msg']})"
+                if p.get("msg") and cfg.get("guild_id") else "")
+        return (f"이미 기록돼 있어요: {who} — {label(cfg, key)} {when(p['at'])} 입장{link}\n"
+                f"-# 다시 입장 가능: {when(next_at(cfg, p))}부터. 시각이 틀렸으면 그 카드의 🕘 시각 수정, "
+                "다른 파티로 갔으면 그 카드에서 내 기록 빼기 후 다시 기록해 주세요.")
+    return None
 
 
 def _edit_card(cfg, pid, p):
