@@ -130,6 +130,59 @@ def can_edit(cfg, p, uid, roles):
             or bool(set(cfg["staff_role_ids"]) & set(roles or [])))
 
 
+# ---------- 사용 통계 (개인정보 최소화: 유저ID는 해시 앞 10자만, 8주 지나면 삭제) ----------
+
+def week_key(ms):
+    y, w, _ = kst(ms).isocalendar()
+    return f"{y}-W{w:02d}"
+
+
+def _h(uid):
+    import hashlib
+    return hashlib.sha256(f"epilogue:{uid}".encode()).hexdigest()[:10]
+
+
+def track(st, kind, users=(), raid_key=None, now=None):
+    """주별 집계: records(레이드별), subs, alerts, views + 활성 사용자(해시) 수."""
+    now = now or now_ms()
+    stats = st.setdefault("raid", {}).setdefault("stats", {})
+    wk = stats.setdefault(week_key(now), {"records": {}, "subs": 0, "alerts": 0, "views": 0, "users": []})
+    if kind == "record":
+        wk["records"][raid_key] = wk["records"].get(raid_key, 0) + 1
+    elif kind in ("subs", "alerts", "views"):
+        wk[kind] += 1
+    for u in users:
+        hu = _h(u)
+        if hu not in wk["users"]:
+            wk["users"].append(hu)
+    for k in sorted(stats)[:-8]:  # 최근 8주만 보관
+        stats.pop(k)
+
+
+def stats_text(cfg, now=None):
+    now = now or now_ms()
+    _, r = _st()
+    stats = r.get("stats", {})
+    this = week_key(now)
+    last = week_key(now - 7 * DAY)
+
+    def line(wk):
+        w = stats.get(wk) or {"records": {}, "subs": 0, "alerts": 0, "views": 0, "users": []}
+        recs = " · ".join(f"{label(cfg, k)} {w['records'].get(k, 0)}" for k in conf(cfg)[1])
+        return (f"입장 기록 {sum(w['records'].values())}건 ({recs})\n"
+                f"　🔔 신청 {w['subs']}회 · 알림 발송 {w['alerts']}회 · 일정 조회(/쿨타임·/달력) {w['views']}회 · "
+                f"참여 인원 {len(w['users'])}명")
+    total = {}
+    for w in stats.values():
+        for k, v in w["records"].items():
+            total[k] = total.get(k, 0) + v
+    active_subs = sum(len(p.get("subs", [])) for p in r["parties"].values() if not p.get("sent"))
+    return ("📊 **레이드 입장 기록 사용 현황** (나에게만 보임)\n"
+            f"**이번 주** {line(this)}\n**지난주** {line(last)}\n"
+            f"최근 {len(stats)}주 누적 기록 {sum(total.values())}건 · 지금 알림 대기 중인 🔔 {active_subs}개\n"
+            "-# 참여 인원 = 기록하거나 기록에 포함되거나 🔔·조회한 사람 수 (누구인지는 저장하지 않아요)")
+
+
 # ---------- 화면 ----------
 
 def board_buttons(cfg):
@@ -198,8 +251,15 @@ def weekly(cfg, parties, now=None):
     return {"content": "\n".join(lines)[:1990], "allowed_mentions": {"parse": []}}
 
 
+def view(uid):
+    st, _ = _st()
+    track(st, "views", [uid])
+    bot.save_state(st)
+
+
 def listing(cfg, uid, now=None):
     now = now or now_ms()
+    view(uid)
     _, r = _st()
     latest = {}  # 레이드마다 내가 낀 가장 최근 입장
     for p in r["parties"].values():
@@ -245,6 +305,7 @@ def record(cfg, key, by, members, ch, at_text=None, now=None):
     pid = f"p{r['seq']}"
     p = {"raid": key, "at": at, "members": members, "by": str(by), "subs": [], "ch": str(ch), "sent": False}
     r["parties"][pid] = p
+    track(st, "record", [by] + ([] if members == "all" else members), key, now)
     if not bot.DRY:
         msg = bot.api("POST", f"/channels/{ch}/messages", card(cfg, pid, p))
         p["msg"] = msg["id"]
@@ -273,6 +334,7 @@ def subscribe(cfg, pid, uid, on=True):
     subs = p.setdefault("subs", [])
     if on and uid not in subs:
         subs.append(uid)
+        track(st, "subs", [uid])
     elif not on and uid in subs:
         subs.remove(uid)
     bot.save_state(st)
@@ -395,7 +457,17 @@ def due(cfg, now=None):
         bot.log(f"레이드 알림: {p['raid']} ({len(subs)}명)")
         if not bot.DRY:
             bot.api("POST", f"/channels/{p['ch']}/messages", body)
+        track(st, "alerts", now=now)
         sent += 1
+    n = kst(now)  # 월요일 10시 이후 첫 확인 때 지난주 사용 현황을 운영진 채널에 1번
+    rep = cfg.get("report_channel_id")
+    if rep and n.weekday() == 0 and n.hour >= 10 and r.get("stats_posted") != week_key(now) and r.get("stats"):
+        r["stats_posted"] = week_key(now)
+        changed = True
+        if not bot.DRY:
+            bot.api("POST", f"/channels/{rep}/messages", {
+                "content": stats_text(cfg, now).replace(" (나에게만 보임)", " · 주간 요약"),
+                "allowed_mentions": {"parse": []}})
     b = r.get("board")
     if b and b.get("day") != kst(now).date().isoformat():  # 날짜가 바뀌면 일정표 다시 그림
         b["day"] = kst(now).date().isoformat()

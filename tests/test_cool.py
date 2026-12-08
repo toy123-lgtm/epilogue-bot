@@ -156,6 +156,21 @@ class RaidTest(unittest.TestCase):
         png = cool.month_image(self.cfg, now=self.t0, font_path=font)
         self.assertTrue(png.startswith(b"\x89PNG"))
 
+    def test_stats_counts_without_ids(self):
+        cool.record(self.cfg, "zakum", "5", ["6", "7"], "CH", now=self.t0)
+        cool.record(self.cfg, "horntail", "8", [], "CH", now=self.t0)
+        cool.subscribe(self.cfg, "p1", "6")
+        cool.listing(self.cfg, "9", self.t0)
+        cool.due(self.cfg, self.t0 + 24 * H + 1)
+        raw = bot.load_state()["raid"]["stats"]
+        self.assertNotIn('"5"', str(raw))
+        wk = raw[cool.week_key(self.t0)]
+        self.assertEqual(wk["records"], {"zakum": 1, "horntail": 1})
+        self.assertEqual((wk["subs"], wk["alerts"], wk["views"], len(wk["users"])), (1, 1, 1, 5))
+        text = cool.stats_text(self.cfg, self.t0 + 24 * H + 2)
+        self.assertIn("입장 기록 2건", text)
+        self.assertIn("참여 인원 5명", text)
+
 
 if __name__ == "__main__":
     unittest.main()
