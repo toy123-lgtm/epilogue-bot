@@ -13,6 +13,8 @@
   파티 = {"raid", "at"(입장 ms), "members"(유저ID 목록, 길드 전체면 "all"), "by", "subs", "ch", "msg", "sent",
           "out"(본인 기록을 뺀 사람, 카드에 '빠짐'으로 표시)}
 - 카드의 '내 기록 빼기'는 누른 사람 기록만 빼고 다른 파티원 기록은 그대로 둠
+- 카드의 '분배글 만들기': 판매 후 필요할 때 파티원이 누르면 봇이 그 레이드 분배금 포럼에 글을 대신 올림
+  (파티원 멘션은 알림 없음, 미지급 태그, 체크리스트 글쓴이 = 누른 사람). 파티당 1개. p["post"] = 글(스레드) ID
 """
 import re
 import time
@@ -222,11 +224,15 @@ def card(cfg, pid, p):
     body = (f"{label(cfg, p['raid'])} 입장 기록 · **{when(p['at'])}**\n"
             f"다시 입장 가능: **{when(next_at(cfg, p))}부터**\n"
             f"파티: {_who(p, cfg, short=False)}\n"
-            f"-# 🔔 알림 받는 사람 {subs}명 · 기록: <@{p['by']}>")
+            + (f"📝 분배글: <#{p['post']}>\n" if p.get("post") else "")
+            + f"-# 🔔 알림 받는 사람 {subs}명 · 기록: <@{p['by']}>")
     btns = [{"type": 2, "style": 3, "custom_id": f"raid:sub:{pid}", "label": "알림 받기", "emoji": {"name": "🔔"}},
             {"type": 2, "style": 2, "custom_id": f"raid:unsub:{pid}", "label": "그만 받기", "emoji": {"name": "🔕"}},
             {"type": 2, "style": 2, "custom_id": f"raid:time:{pid}", "label": "시각 수정", "emoji": {"name": "🕘"}},
             {"type": 2, "style": 4, "custom_id": f"raid:del:{pid}", "label": "내 기록 빼기"}]
+    if p["members"] != "all":
+        btns.insert(2, {"type": 2, "style": 1, "custom_id": f"raid:post:{pid}", "label": "분배글 고치기" if p.get("post") else "분배글 만들기",
+                        "emoji": {"name": "📝"}})
     return {"content": body[:1990], "components": [{"type": 1, "components": btns}],
             "allowed_mentions": {"parse": []}}
 
@@ -441,6 +447,105 @@ def delete(cfg, pid, uid, roles):
         _edit_card(cfg, pid, p)
     refresh_board(cfg)
     return note
+
+
+# ---------- 분배금 포럼 글 ----------
+
+def forum_for(cfg, key):
+    """레이드에 맞는 분배금 포럼과 태그 목록. 포럼 이름에 레이드 이모지·이름이 있으면 그 포럼,
+    없으면 '기타' 포럼. (포럼 정보, 붙일 태그 ID 목록) 또는 (None, [])."""
+    r = raid(cfg, key)
+    forums = [f for f in (bot.api("GET", f"/channels/{fid}")
+                          for fid in (cfg.get("distribute", {}).get("forum_channel_ids") or cfg["forum_channel_ids"])) if f]
+    f = (next((f for f in forums if r["emoji"] and r["emoji"] in f.get("name", "")), None)
+         or next((f for f in forums if r["name"] in f.get("name", "")), None)
+         or next((f for f in forums if "기타" in f.get("name", "")), None))
+    if not f:
+        return None, []
+    tags = f.get("available_tags", [])
+    kws = cfg.get("unpaid_tag_keywords", ["미지급", "일부지급"])
+    unpaid = next((t["id"] for t in tags if kws[0] in t["name"]), None)
+    kind = next((t["id"] for t in tags if (r["emoji"] and r["emoji"] in t["name"]) or r["name"] in t["name"]), None)
+    return f, [t for t in (unpaid, kind) if t]
+
+
+POST_FIELDS = (("drop", "드랍템"), ("sale", "판매 금액"), ("each", "1인당 분배금"), ("memo", "메모"))
+
+
+def post_body(cfg, p, uid, f):
+    """분배글 본문. 금액 계산은 하지 않음 (드랍템마다 달라서 정산하는 사람이 직접 적음). 빈 칸은 '미정'."""
+    others = [u for u in p["members"] if u != uid]
+    lines = [f"💰 **{label(cfg, p['raid'])} 분배금** · 입장 {when(p['at'])}", f"정산: <@{uid}>"]
+    for k, name in POST_FIELDS:
+        v = (f.get(k) or "").strip()
+        lines.append(f"{name}: " + (v if v else ("-" if k == "memo" else "미정")))
+    lines += ["받을 사람: " + " ".join(f"<@{u}>" for u in others),
+              "-# 입장 기록 카드에서 봇이 대신 올린 글이에요. 내용은 정산하는 사람이 카드의 [📝 분배글]을 "
+              "다시 눌러 고칠 수 있어요. 사람마다 금액이 다르면 메모에 적고, 보낸 뒤 아래 [이름 보냄]을 눌러 주세요."]
+    return "\n".join(lines)[:1990], others
+
+
+def post_fields(pid):
+    """분배글 입력창에 미리 채울 값 (이미 글이 있으면 그 내용)."""
+    _, r = _st()
+    return dict((r["parties"].get(pid) or {}).get("post_f") or {})
+
+
+def make_post(cfg, pid, uid, roles, fields=None):
+    """입장 카드의 '분배글'. 파티당 1개. 이미 있으면 올린 사람·운영진은 내용을 고치고, 다른 사람은 링크만."""
+    fields = {k: (fields or {}).get(k, "") for k, _ in POST_FIELDS}
+    st, r = _st()
+    p = r["parties"].get(pid)
+    if not p:
+        return "지난 기록이라 분배글을 만들 수 없어요. 분배금 포럼에 직접 올려 주세요."
+    staff = bool(set(cfg["staff_role_ids"]) & set(roles or []))
+    if p.get("post"):
+        tid = p["post"]
+        if uid != p.get("post_by") and not staff:
+            return f"이미 만든 분배글이 있어요: <#{tid}> (내용은 올린 사람 <@{p.get('post_by')}>·운영진만 고칠 수 있어요)"
+        content, _ = post_body(cfg, p, p.get("post_by") or uid, fields)
+        if not bot.DRY:
+            try:
+                bot.thread_call(tid, "PATCH", f"/channels/{tid}/messages/{tid}",
+                                {"content": content, "allowed_mentions": {"parse": []}})
+            except RuntimeError as e:
+                return f"분배글을 못 고쳤어요: {str(e)[:120]}"
+        p["post_f"] = fields
+        bot.save_state(st)
+        return f"✏️ 분배글 내용을 고쳤어요: <#{tid}>"
+    if p["members"] == "all":
+        return "길드 전체 레이드는 받는 사람이 정해져 있지 않아 분배글을 직접 올려 주세요."
+    if not can_edit(cfg, p, uid, roles):
+        return "기록한 사람·파티원·운영진만 분배글을 만들 수 있어요."
+    content, others = post_body(cfg, p, uid, fields)
+    if not others:
+        return "같이 간 파티원이 없어 분배글을 만들 필요가 없어요."
+    forum, tags = forum_for(cfg, p["raid"])
+    if not forum:
+        return "이 레이드의 분배금 포럼을 못 찾았어요. 운영진에게 알려 주세요."
+    title = f"{label(cfg, p['raid'])} {when(p['at'])} 분배"
+    if bot.DRY:
+        bot.log(f"분배글 미리보기 ({forum.get('name')}): {title}\n{content}")
+        return "미리보기 모드라 글을 올리지 않았어요."
+    try:
+        th = bot.api("POST", f"/channels/{forum['id']}/threads", {
+            "name": title[:100], "applied_tags": tags[:5],
+            "message": {"content": content, "allowed_mentions": {"parse": []}}})
+    except RuntimeError as e:
+        bot.log(f"분배글 게시 실패 ({str(e)[:120]})")
+        if " 403 " in str(e):
+            return "봇에게 분배금 포럼 글쓰기 권한이 없어요. 운영진에게 알려 주세요."
+        return f"분배글을 못 올렸어요: {str(e)[:120]}"
+    tid = th["id"]
+    p["post"], p["post_by"], p["post_f"] = tid, uid, fields
+    # 분배 체크리스트(epilogue_bot.distribute)가 이 글을 맡도록 등록: 글쓴이는 누른 사람, 대상은 파티원
+    st.setdefault("dist", {}).setdefault("threads", {})[tid] = {
+        "forum": forum["id"], "new": True, "owner": uid, "ids": others}
+    bot.save_state(st)
+    _edit_card(cfg, pid, p)
+    bot.log(f"분배글 게시: {p['raid']} {tid}")
+    return (f"📝 분배글을 올렸어요: <#{tid}>\n-# 곧 체크리스트가 달려요. "
+            "금액이 바뀌면 카드의 [📝 분배글]을 다시 눌러 고쳐 주세요.")
 
 
 def again(cfg, pid, uid, ch, now=None):

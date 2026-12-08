@@ -623,8 +623,8 @@ def distribute(cfg, st=None):
 
         try:
             starter = api("GET", f"/channels/{tid}/messages/{tid}")
-            if not starter or starter["author"].get("bot"):
-                threads[tid] = {"off": True}  # 원글 삭제 또는 봇 글
+            if not starter or (starter["author"].get("bot") and not rec.get("owner")):
+                threads[tid] = {"off": True}  # 원글 삭제 또는 봇 글 (입장 카드에서 봇이 대신 올린 글은 owner로 추적)
                 changed = True
                 continue
             edited = starter.get("edited_timestamp")
@@ -632,14 +632,17 @@ def distribute(cfg, st=None):
             if rec.get("new") or rec.get("none"):
                 if rec.get("none") and edited == rec.get("edited"):
                     continue
-                ids = dist_recipients(starter)
+                owner = rec.get("owner")
+                ids = [u for u in rec.get("ids") or [] if u != owner] if owner else dist_recipients(starter)
                 if not ids:
                     threads[tid] = {"forum": rec["forum"], "none": True, "edited": edited}
                     changed = True
                     continue
-                rec = threads[tid] = {"forum": rec["forum"], "author": starter["author"]["id"],
+                rec = threads[tid] = {"forum": rec["forum"], "author": owner or starter["author"]["id"],
                                       "edited": edited, "msgs": [], "next": [], "items": [],
                                       "counts": {}}
+                if owner:
+                    rec["owner"] = owner
                 if dc.get("buttons"):
                     rec["btn"] = True
                 for uid in ids:
@@ -648,7 +651,7 @@ def distribute(cfg, st=None):
                     rec["msgs"][i] = mid
                     log(f"{tid}: 이미 게시된 체크리스트 {mid} 재사용")
                 changed = True
-            elif edited != rec.get("edited"):
+            elif edited != rec.get("edited") and not rec.get("owner"):
                 ids = dist_recipients(starter)
                 have = [x["u"] for x in rec["items"]]
                 gone = [x for x in rec["items"] if x["u"] not in ids]

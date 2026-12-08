@@ -89,6 +89,15 @@ class FakeDiscord:
                     raise RuntimeError("PATCH -> 400 b'{\"code\": 50083}'")
                 t.update(body)
             return t
+        m = re.fullmatch(r"/channels/(\d+)/threads", path)
+        if m and method == "POST":  # 봇이 포럼에 글 올리기 (멘션 목록은 일부러 비움: 봇 글은 등록된 대상만 씀)
+            assert m[1] == FORUM and body["message"]["allowed_mentions"] == {"parse": []}
+            tid = self.new_id()
+            self.threads[tid] = {"id": tid, "parent_id": FORUM, "applied_tags": body.get("applied_tags", []),
+                                 "archived": False, "name": body["name"]}
+            self.msgs[(tid, tid)] = {"id": tid, "author": user(BOT, True), "content": body["message"]["content"],
+                                     "mentions": [], "edited_timestamp": None}
+            return self.threads[tid]
         m = re.fullmatch(r"/channels/(\d+)/messages", path)
         if m and method == "POST":
             if self.threads[m[1]]["archived"]:
@@ -429,3 +438,61 @@ class ButtonTest(Base):
         bot.dist_toggle(self.cfg, tid, mid, 1, AUTHOR, [])  # 다시 누르면 취소
         self.assertIn("(1/2 완료)", self.body(tid))
         self.assertEqual(self.d.threads[tid]["applied_tags"], [TAG_UNPAID])
+
+
+class RaidPostTest(Base):
+    """입장 카드 [📝 분배글 만들기] → 봇이 분배금 포럼에 글 → 체크리스트 글쓴이는 누른 사람."""
+
+    def party(self, members):
+        import epilogue_cool as cool
+        st, r = cool._st()
+        r["parties"]["p1"] = {"raid": "zakum", "at": int(time.time() * 1000), "members": members,
+                              "by": AUTHOR, "subs": [], "ch": "555", "msg": None, "sent": False}
+        bot.save_state(st)
+        return cool
+
+    def test_post_then_checklist_owned_by_clicker(self):
+        self.d.forum["name"] = "🔥 카쿰-분배금"
+        cool = self.party([AUTHOR, "20", "21"])
+        note = cool.make_post(self.cfg, "p1", AUTHOR, [], {"drop": "자쿰투구"})
+        tid = next(t for t in self.d.threads if self.d.threads[t].get("name"))
+        self.assertIn(f"<#{tid}>", note)
+        th = self.d.threads[tid]
+        self.assertEqual(th["applied_tags"], [TAG_UNPAID, TAG_ZAK])
+        self.assertIn("🔥 자쿰", th["name"])
+        starter = self.d.msgs[(tid, tid)]["content"]
+        self.assertIn("<@20> <@21>", starter)
+        self.assertIn("드랍템: 자쿰투구", starter)
+        self.assertIn("1인당 분배금: 미정", starter)  # 금액 자동 계산 없음
+        self.assertNotIn(f"받을 사람: <@{AUTHOR}>", starter)
+        # 다른 파티원이 누르면 새 글 없이 링크만, 올린 사람은 내용 고치기
+        self.assertIn("이미 만든", cool.make_post(self.cfg, "p1", "20", [], {"each": "1억"}))
+        self.assertEqual(cool.post_fields("p1")["drop"], "자쿰투구")
+        self.assertIn("고쳤어요", cool.make_post(self.cfg, "p1", AUTHOR, [],
+                                               {"drop": "자쿰투구", "sale": "600만", "memo": "<@20> 250만, <@21> 350만"}))
+        starter = self.d.msgs[(tid, tid)]["content"]
+        self.assertIn("판매 금액: 600만", starter)
+        self.assertIn("<@21> 350만", starter)
+        self.assertEqual(sum(1 for t in self.d.threads.values() if t.get("name")), 1)
+
+        bot.distribute(self.cfg)
+        rec = self.st()[tid]
+        self.assertEqual(rec["author"], AUTHOR)
+        self.assertEqual(sorted(x["u"] for x in rec["items"]), ["20", "21"])
+        self.assertIn("(0/2 완료)", self.body(tid))
+        bot.distribute(self.cfg)  # 다음 실행에도 봇 글이라고 꺼지지 않음
+        self.assertFalse(self.st()[tid].get("off"))
+        # 누른 사람(글쓴이)이 버튼 체크 가능, 다른 파티원은 불가
+        mid = self.checklist(tid)
+        slot = next(x["s"] for x in rec["items"] if x["u"] == "20")
+        self.assertFalse(bot.dist_toggle(self.cfg, tid, mid, slot, "21", [])[0])
+        self.assertTrue(bot.dist_toggle(self.cfg, tid, mid, slot, AUTHOR, [])[0])
+        self.assertIn("(1/2 완료)", self.body(tid))
+
+    def test_post_permissions(self):
+        cool = self.party([AUTHOR, "20"])
+        self.assertIn("파티원·운영진만", cool.make_post(self.cfg, "p1", RANDO, []))
+        self.assertIn("포럼을 못 찾", cool.make_post(self.cfg, "p1", AUTHOR, []))  # 이름이 안 맞는 포럼뿐
+        self.assertIn("없어", cool.make_post(self.cfg, "nope", AUTHOR, []))
+        cool2 = self.party([AUTHOR])
+        self.assertIn("파티원이 없어", cool2.make_post(self.cfg, "p1", AUTHOR, []))

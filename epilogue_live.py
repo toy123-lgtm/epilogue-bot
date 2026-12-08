@@ -3,6 +3,7 @@
 
 - 분배 체크리스트 버튼 [철수 보냄]을 누르면 바로 체크 (글쓴이·운영진만)
 - /미지급 : 누른 사람의 아직 못 받은/안 보낸 분배금 목록 (본인에게만 보임)
+- 입장 카드 [📝 분배글 만들기] → 봇이 분배금 포럼에 글을 대신 올리고 체크리스트(글쓴이 = 누른 사람)
 - 레이드 입장 기록: 버튼판에서 파티 단위 기록 → 재입장 가능 시각에 채널 알림(🔔 누른 사람만 멘션, DM 없음),
   자동 갱신 주간 일정표(/일정표), /쿨타임, /달력, /입장버튼
 - 기존 epilogue_bot.py auto 작업을 2분마다 실행, 새 분배금 글·가입 인증 반응은 바로 처리
@@ -169,6 +170,32 @@ class TimeModal(discord.ui.Modal, title="입장 시각 수정"):
         await reply(inter, cool.set_time, CFG, self.pid, str(inter.user.id), roles_of(inter), str(self.at.value))
 
 
+class PostModal(discord.ui.Modal, title="분배글"):
+    """입장 카드의 [📝 분배글 만들기/고치기]. 다 비워도 되고(미정으로 올라감), 나중에 다시 눌러 고칠 수 있음.
+    금액 계산은 하지 않음: 드랍템마다 분배금이 달라서 정산하는 사람이 직접 적음."""
+
+    def __init__(self, pid, old):
+        super().__init__()
+        self.pid = pid
+        self.inputs = {}
+        specs = (("drop", "드랍템", "예: 자쿰투구, 혼목", False),
+                 ("sale", "판매 금액", "예: 1200만 (아직이면 비워 두세요)", False),
+                 ("each", "1인당 분배금", "예: 200만 / 사람마다 다르면 메모에", False),
+                 ("memo", "메모 (사람별 금액이 다르면 여기에)", "예: 홍길동 250만, 나머지 200만", True))
+        for k, label, ph, para in specs:
+            ti = discord.ui.TextInput(label=label, placeholder=ph, required=False, default=old.get(k) or None,
+                                      max_length=600 if para else 80,
+                                      style=discord.TextStyle.paragraph if para else discord.TextStyle.short)
+            self.inputs[k] = ti
+            self.add_item(ti)
+
+    async def on_submit(self, inter):
+        fields = {k: str(v.value or "") for k, v in self.inputs.items()}
+        await reply(inter, cool.make_post, CFG, self.pid, str(inter.user.id), roles_of(inter), fields)
+        pending.add("distribute")  # 체크리스트 바로 달기
+        wake.set()
+
+
 async def on_raid_button(inter, cid):
     _, act, arg = (cid.split(":") + ["", ""])[:3]
     uid, ch = str(inter.user.id), str(inter.channel_id)
@@ -180,6 +207,8 @@ async def on_raid_button(inter, cid):
             view=PickView(arg), ephemeral=True)
     if act == "time":
         return await inter.response.send_modal(TimeModal(arg))
+    if act == "post":
+        return await inter.response.send_modal(PostModal(arg, cool.post_fields(arg)))
     if act in ("sub", "unsub"):
         return await reply(inter, cool.subscribe, CFG, arg, uid, act == "sub")
     if act == "del":
