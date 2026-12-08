@@ -351,12 +351,52 @@ class PartyThreadTest(unittest.TestCase):
         self.assertEqual(p["ch"], "CH")
         self.assertNotIn("parent", p)
 
-    def test_staff_delete_archives_thread(self):
+    def test_delete_removes_thread(self):
         cfg = {"guild_id": "G", "staff_role_ids": ["staff"]}
         cool.record(cfg, "toad", "5", ["6"], "CH", now=self.t0)
         self.calls.clear()
-        cool.delete(cfg, "p1", "99", ["staff"])
+        cool.delete(cfg, "p1", "99", ["staff"])  # 운영진이 파티 전체 삭제 → 스레드째 삭제
+        self.assertEqual(self.calls[0], ("DELETE", "/channels/m1", None))
+        self.assertNotIn("p1", self.parties())
+        # 파티원이 한 명씩 다 빠져도 마지막에 스레드 삭제
+        cool.record(cfg, "toad", "5", ["6"], "CH", now=self.t0)
+        th = self.parties()["p2"]["ch"]
+        cool.delete(cfg, "p2", "5", [])
+        self.assertNotIn(("DELETE", f"/channels/{th}", None), self.calls)  # 한 명 빠질 땐 그대로
+        self.calls.clear()
+        cool.delete(cfg, "p2", "6", [])
+        self.assertIn(("DELETE", f"/channels/{th}", None), self.calls)
+
+    def test_thread_deleted_by_hand_removes_record(self):
+        cfg = {"guild_id": "G", "staff_role_ids": ["staff"]}
+        cool.record(cfg, "toad", "5", ["6"], "CH", now=self.t0)
+        cool.record(cfg, "zakum", "5", ["6"], "CH", now=self.t0)
+        th = self.parties()["p1"]["ch"]
+        self.assertEqual(cool.thread_gone(cfg, th), 1)
+        self.assertEqual(list(self.parties()), ["p2"])
+        ok, _ = cool.record(cfg, "toad", "5", ["6"], "CH", now=self.t0 + 60000)  # 다시 기록 가능
+        self.assertTrue(ok)
+        # 봇이 꺼져 있을 때 지워진 스레드는 반영 때 정리 (GET 404 → None)
+        gone = self.parties()["p2"]["ch"]
+        real = bot.api
+        with mock.patch.object(bot, "api", lambda m, p, b=None, reason=None: None if p == f"/channels/{gone}" else real(m, p, b, reason)):
+            self.assertEqual(cool.prune_gone(cfg), 1)
+        self.assertNotIn("p2", self.parties())
+
+    def test_delete_thread_fallback_archives(self):
+        cfg = {"guild_id": "G", "staff_role_ids": ["staff"]}
+        cool.record(cfg, "toad", "5", ["6"], "CH", now=self.t0)
+        real = bot.api
+
+        def no_delete(method, path, body=None, reason=None):
+            if method == "DELETE" and path == "/channels/m1":
+                raise RuntimeError("DELETE -> 403 Missing Permissions")
+            return real(method, path, body, reason)
+        self.calls.clear()
+        with mock.patch.object(bot, "api", no_delete):
+            cool.delete(cfg, "p1", "99", ["staff"])
         self.assertIn(("PATCH", "/channels/m1", {"archived": True}), self.calls)
+        self.assertNotIn("p1", self.parties())
 
     def test_migrate_public_cards(self):
         cfg = {"guild_id": "G", "staff_role_ids": ["staff"], "cooldown": {"private_threads": False}}

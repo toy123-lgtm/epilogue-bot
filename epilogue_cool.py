@@ -388,6 +388,34 @@ def record(cfg, key, by, members, ch, at_text=None, now=None):
                   "-# 알림이 필요하면 카드에서 🔔 알림 받기를 눌러 주세요.")
 
 
+def thread_gone(cfg, tid):
+    """누가 파티 스레드를 직접 지웠을 때: 그 스레드의 입장 기록도 지움 (쿨타임·일정에서 빠짐). 지운 기록 수."""
+    st, r = _st()
+    gone = [pid for pid, p in r["parties"].items() if p.get("parent") and p.get("ch") == str(tid)]
+    for pid in gone:
+        r["parties"].pop(pid)
+        bot.log(f"파티 스레드가 삭제돼 입장 기록도 지움: {pid}")
+    if gone:
+        bot.save_state(st)
+        refresh_board(cfg)
+    return len(gone)
+
+
+def prune_gone(cfg):
+    """봇이 꺼져 있을 때 지워진 파티 스레드 정리 (반영 때 1번). 스레드가 없으면(404) 기록도 지움."""
+    _, r = _st()
+    n = 0
+    for p in list(r["parties"].values()):
+        if not p.get("parent"):
+            continue
+        try:
+            if bot.api("GET", f"/channels/{p['ch']}") is None:  # 404 = 지워진 스레드
+                n += thread_gone(cfg, p["ch"])
+        except RuntimeError:
+            pass
+    return n
+
+
 def migrate_private(cfg):
     """비공개 스레드 기능 전에 채널에 공개로 올라간 카드를 파티원 전용 스레드로 옮김 (기록·🔔 신청 그대로).
     새 스레드에 카드를 다시 올리고 채널의 예전 카드는 지움. 스레드를 못 만들면 그대로 둠. 옮긴 개수 반환."""
@@ -526,17 +554,30 @@ def delete(cfg, pid, uid, roles):
             note = "내 기록을 뺐어요. 남은 파티원이 없어 카드도 지웠어요."
     bot.save_state(st)
     if whole:
-        if p.get("msg") and not bot.DRY:
-            try:
-                bot.thread_call(p["ch"], "DELETE", f"/channels/{p['ch']}/messages/{p['msg']}")
-                if p.get("parent"):  # 파티 스레드는 보관 처리 (목록에서 숨김)
-                    bot.api("PATCH", f"/channels/{p['ch']}", {"archived": True})
-            except RuntimeError:
-                pass
+        if not bot.DRY:
+            _remove_card(p)
     else:
         _edit_card(cfg, pid, p)
     refresh_board(cfg)
     return note
+
+
+def _remove_card(p):
+    """기록이 지워진 뒤(저장 먼저) 카드 정리. 파티 스레드면 스레드째 삭제, 안 되면(권한 등) 카드만 지우고 스레드 보관."""
+    if p.get("parent"):
+        try:
+            bot.api("DELETE", f"/channels/{p['ch']}")
+            return
+        except RuntimeError as e:
+            bot.log(f"파티 스레드 삭제 실패 → 카드만 지우고 보관 ({str(e)[:80]})")
+    if not p.get("msg"):
+        return
+    try:
+        bot.thread_call(p["ch"], "DELETE", f"/channels/{p['ch']}/messages/{p['msg']}")
+        if p.get("parent"):
+            bot.api("PATCH", f"/channels/{p['ch']}", {"archived": True})
+    except RuntimeError:
+        pass
 
 
 # ---------- 분배금 포럼 글 ----------

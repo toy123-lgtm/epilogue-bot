@@ -76,6 +76,9 @@ def main():
             n = cool.migrate_private(cfg)
             if n:
                 print(f"공개 입장 카드 {n}개를 파티원 전용 스레드로 옮김")
+            n = cool.prune_gone(cfg)
+            if n:
+                print(f"지워진 파티 스레드의 입장 기록 {n}개 정리")
             return
         chans = bot.api("GET", f"/guilds/{cfg['guild_id']}/channels") or []
         cats = {c["id"] for c in chans if c["type"] == 4 and "파티퀘스트" in c["name"]}
