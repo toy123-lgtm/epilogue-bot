@@ -368,6 +368,32 @@ def record(cfg, key, by, members, ch, at_text=None, now=None):
                   "-# 알림이 필요하면 카드에서 🔔 알림 받기를 눌러 주세요.")
 
 
+def migrate_private(cfg):
+    """비공개 스레드 기능 전에 채널에 공개로 올라간 카드를 파티원 전용 스레드로 옮김 (기록·🔔 신청 그대로).
+    새 스레드에 카드를 다시 올리고 채널의 예전 카드는 지움. 스레드를 못 만들면 그대로 둠. 옮긴 개수 반환."""
+    if bot.DRY or not conf(cfg)[0].get("private_threads", True):
+        return 0
+    st, r = _st()
+    moved = 0
+    for pid, p in r["parties"].items():
+        if p.get("parent") or p["members"] == "all" or not p.get("msg"):
+            continue
+        tid = party_thread(cfg, p["raid"], p["at"], p["members"], p["ch"])
+        if not tid:
+            break  # 권한 없음 등: 나머지도 안 될 것
+        old_ch, old_msg = p["ch"], p["msg"]
+        msg = bot.api("POST", f"/channels/{tid}/messages", card(cfg, pid, dict(p, ch=tid, parent=old_ch)))
+        p["ch"], p["parent"], p["msg"] = tid, old_ch, msg["id"]
+        bot.save_state(st)
+        try:
+            bot.api("DELETE", f"/channels/{old_ch}/messages/{old_msg}")
+        except RuntimeError as e:
+            bot.log(f"예전 공개 카드 삭제 실패 ({str(e)[:80]})")
+        moved += 1
+        bot.log(f"공개 카드 → 파티 스레드: {pid}")
+    return moved
+
+
 def party_thread(cfg, key, at, members, ch):
     """파티원만 보이는 비공개 스레드를 만들고 파티원을 넣음. 실패하면(권한 없음 등) None → 채널에 공개 카드.
     3일 동안 조용하면 자동 보관(목록에서 숨음). 알림·카드 수정 때는 보관을 풀고 씀."""

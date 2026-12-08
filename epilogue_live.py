@@ -74,17 +74,39 @@ def roles_of(inter):
 
 
 async def reply(inter, fn, *args):
-    """기록 파일 작업이 밀려 있어도 3초 제한에 안 걸리게 먼저 응답 예약 후 결과 전송 (나에게만 보임)."""
-    if not inter.response.is_done():
-        await inter.response.defer(ephemeral=True, thinking=True)
+    """기록 파일 작업이 밀려 있어도 3초 제한에 안 걸리게 먼저 응답 예약 후 결과 전송 (나에게만 보임).
+    어떤 경우에도 '생각 중…'으로 남지 않게: 12초 넘게 밀리면 '늦어지고 있어요' 안내(작업은 계속), 오류도 안내."""
     try:
-        text = await work(fn, *args)
+        if not inter.response.is_done():
+            await inter.response.defer(ephemeral=True, thinking=True)
+    except discord.HTTPException:
+        logging.exception("응답 예약 실패")
+    job = asyncio.ensure_future(work(fn, *args))
+    try:
+        text = await asyncio.wait_for(asyncio.shield(job), SLOW_SEC)
+    except asyncio.TimeoutError:
+        job.add_done_callback(lambda j: j.cancelled() or (j.exception() and logging.error("늦은 작업 실패: %s", j.exception())))
+        text = "다른 작업이 밀려 처리가 늦어지고 있어요. 곧 반영되니 잠시 뒤 확인해 주세요."
     except Exception as e:
         logging.exception("처리 실패")
         text = f"처리 중 오류가 났어요: {str(e)[:150]}"
     if isinstance(text, tuple):
         text = text[1]
-    await inter.followup.send(text, ephemeral=True, allowed_mentions=NONE)
+    await safe_send(inter, text or "처리했어요.")
+
+
+SLOW_SEC = 12
+
+
+async def safe_send(inter, text):
+    """누른 사람에게만 보이는 안내. 응답 전이면 바로, 이미 응답했으면 후속 메시지로. 실패해도 봇은 계속."""
+    try:
+        if inter.response.is_done():
+            await inter.followup.send(text, ephemeral=True, allowed_mentions=NONE)
+        else:
+            await inter.response.send_message(text, ephemeral=True, allowed_mentions=NONE)
+    except discord.HTTPException:
+        logging.exception("안내 전송 실패")
 
 
 @tree.command(name="쿨타임", description="내 레이드별 다음 입장 가능 시각 (나에게만 보여요)", guild=GUILD)
@@ -284,7 +306,11 @@ async def on_interaction(inter: discord.Interaction):
         return
     cid = (inter.data or {}).get("custom_id", "")
     if cid.startswith("raid:"):
-        return await on_raid_button(inter, cid)
+        try:
+            return await on_raid_button(inter, cid)
+        except Exception as e:  # 어떤 오류든 누른 사람에게 짧게 알림 ('생각 중…'으로 남지 않게)
+            logging.exception("레이드 버튼 처리 실패")
+            return await safe_send(inter, f"처리 중 오류가 났어요: {str(e)[:150]}")
     if cid.startswith("xdist:who:"):
         return await on_extra_pick(inter, cid.split(":", 2)[2])
     if cid == "xdist:edit":
