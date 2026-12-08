@@ -266,6 +266,9 @@ def weekly(cfg, parties, now=None):
             lines.append(f"　{label(cfg, p['raid'])} {hm(t)}~ · {_who(p, cfg)}{mark}")
     if empty:
         lines.append(f"-# {', '.join(empty)}: 없음")
+    if not any(days):
+        lines.append("아직 기록된 입장이 없어요. 파티가 입장해서 버튼판에 기록하면 "
+                     "여기와 달력에 '🔥 자쿰 21:30~ · @이름'처럼 다시 입장 가능한 시각이 떠요.")
     lines.append(f"-# 시간은 '그때부터 입장 가능' · ✅ 지금 가능 · 갱신 {when(now)}")
     return {"content": "\n".join(lines)[:1990], "components": BOARD_BUTTONS, "allowed_mentions": {"parse": []}}
 
@@ -752,7 +755,8 @@ def month_image(cfg, now=None, font_path=None):
     im = Image.new("RGB", (cw * 7 + 20, top + 30 + chh * len(weeks) + 12), "#2b2d31")
     d = ImageDraw.Draw(im)
     d.text((12, 14), f"{year}년 {month}월 레이드 입장 가능 일정", fill="#f2f3f5", font=fb)
-    d.text((12, 46), "시각 = 그때부터 입장 가능 · 흐린 칸 = 매주 같은 시각으로 가정한 예상", fill="#949ba4", font=fs)
+    d.text((12, 46), "시각 = 그때부터 입장 가능 · 흐린 칸 = 매주 같은 시각으로 가정한 예상"
+           + ("" if ev else " · 아직 기록된 입장이 없어요"), fill="#949ba4", font=fs)
     for i, w in enumerate(WD):
         d.rectangle([10 + i * cw, top, 10 + (i + 1) * cw, top + 30], fill="#1e1f22", outline="#3f4147")
         d.text((10 + i * cw + cw // 2 - 7, top + 6), w, fill="#f2f3f5", font=f)
