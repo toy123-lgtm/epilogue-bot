@@ -172,15 +172,14 @@ class TimeModal(discord.ui.Modal, title="입장 시각 수정"):
 
 class PostModal(discord.ui.Modal, title="분배글"):
     """입장 카드의 [📝 분배글 만들기/고치기]. 다 비워도 되고(미정으로 올라감), 나중에 다시 눌러 고칠 수 있음.
-    금액 계산은 하지 않음: 드랍템마다 분배금이 달라서 정산하는 사람이 직접 적음."""
+    드랍템 판매금액에서 수수료(기본 5%, 상점 0%, 줄마다 % 지정 가능)를 빼고 파티 인원수로 나눈 1인당 금액을 자동 계산."""
 
     def __init__(self, pid, old):
         super().__init__()
         self.pid = pid
         self.inputs = {}
-        specs = (("drop", "드랍템", "예: 자쿰투구, 혼목", False),
-                 ("sale", "판매 금액", "예: 1200만 (아직이면 비워 두세요)", False),
-                 ("each", "1인당 분배금", "예: 200만 / 사람마다 다르면 메모에", False),
+        specs = (("drop", "드랍템 (한 줄에 하나: 이름 판매금액)", "예: 자쿰투구 1200만 / 혼목 300만 상점 / 장공10 5000만 3%", True),
+                 ("each", "1인당 분배금 (비우면 자동 계산)", "수수료 5%·상점 0%를 빼고 파티 인원수로 나눠요", False),
                  ("memo", "메모 (사람별 금액이 다르면 여기에)", "예: 홍길동 250만, 나머지 200만", True))
         for k, label, ph, para in specs:
             ti = discord.ui.TextInput(label=label, placeholder=ph, required=False, default=old.get(k) or None,

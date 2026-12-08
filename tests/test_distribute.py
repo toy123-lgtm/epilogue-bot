@@ -462,16 +462,18 @@ class RaidPostTest(Base):
         self.assertIn("🔥 자쿰", th["name"])
         starter = self.d.msgs[(tid, tid)]["content"]
         self.assertIn("<@20> <@21>", starter)
-        self.assertIn("드랍템: 자쿰투구", starter)
+        self.assertIn("· 자쿰투구 (금액 미정)", starter)
         self.assertIn("1인당 분배금: 미정", starter)  # 금액 자동 계산 없음
         self.assertNotIn(f"받을 사람: <@{AUTHOR}>", starter)
         # 다른 파티원이 누르면 새 글 없이 링크만, 올린 사람은 내용 고치기
         self.assertIn("이미 만든", cool.make_post(self.cfg, "p1", "20", [], {"each": "1억"}))
         self.assertEqual(cool.post_fields("p1")["drop"], "자쿰투구")
         self.assertIn("고쳤어요", cool.make_post(self.cfg, "p1", AUTHOR, [],
-                                               {"drop": "자쿰투구", "sale": "600만", "memo": "<@20> 250만, <@21> 350만"}))
+                                               {"drop": "자쿰투구 600만\n혼목 300만 상점", "memo": "<@20> 250만, <@21> 350만"}))
         starter = self.d.msgs[(tid, tid)]["content"]
-        self.assertIn("판매 금액: 600만", starter)
+        self.assertIn("· 자쿰투구 600만 (수수료 5%) → 570만", starter)
+        self.assertIn("합계(수수료 뺀 금액): **870만** ÷ 3명", starter)
+        self.assertIn("1인당 분배금: **290만** (자동 계산)", starter)
         self.assertIn("<@21> 350만", starter)
         self.assertEqual(sum(1 for t in self.d.threads.values() if t.get("name")), 1)
 
