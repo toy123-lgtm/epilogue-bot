@@ -534,9 +534,14 @@ def post_body(cfg, p, uid, f):
     """분배글 본문. 드랍템 금액으로 수수료(기본 5%, 상점 0)를 빼고 파티 인원수로 나눈 1인당 금액을 계산.
     1인당을 직접 적으면 그 값을 씀. 사람마다 금액이 다르면 메모에. 빈 칸은 '미정'."""
     others = [u for u in p["members"] if u != uid]
+    head = f"💰 **{label(cfg, p['raid'])} 분배금** · 입장 {when(p['at'])}"
+    return _body(head, uid, others, f, "카드의 [📝 분배글]을 다시 눌러"), others
+
+
+def _body(head, uid, others, f, how):
     n = len(others) + 1  # 정산하는 사람 포함 파티 전체로 나눔
     items, total, each = calc(f.get("drop"), n)
-    lines = [f"💰 **{label(cfg, p['raid'])} 분배금** · 입장 {when(p['at'])}", f"정산: <@{uid}>"]
+    lines = [head, f"정산: <@{uid}>"]
     lines.append("드랍템:" + ("" if items else " 미정"))
     lines += items
     if total:
@@ -546,9 +551,9 @@ def post_body(cfg, p, uid, f):
     memo = (f.get("memo") or "").strip()
     lines.append(f"메모: {memo}" if memo else "메모: -")
     lines += ["받을 사람: " + " ".join(f"<@{u}>" for u in others),
-              "-# 입장 기록 카드에서 봇이 대신 올린 글이에요. 내용은 정산하는 사람이 카드의 [📝 분배글]을 "
-              "다시 눌러 고칠 수 있어요. 사람마다 금액이 다르면 메모에 적고, 보낸 뒤 아래 [이름 보냄]을 눌러 주세요."]
-    return "\n".join(lines)[:1990], others
+              f"-# 봇이 대신 올린 글이에요. 내용은 정산하는 사람이 {how} 고칠 수 있어요. "
+              "사람마다 금액이 다르면 메모에 적고, 보낸 뒤 아래 [이름 보냄]을 눌러 주세요."]
+    return "\n".join(lines)[:1990]
 
 
 def post_fields(pid):
@@ -593,25 +598,131 @@ def make_post(cfg, pid, uid, roles, fields=None):
     if bot.DRY:
         bot.log(f"분배글 미리보기 ({forum.get('name')}): {title}\n{content}")
         return "미리보기 모드라 글을 올리지 않았어요."
-    try:
-        th = bot.api("POST", f"/channels/{forum['id']}/threads", {
-            "name": title[:100], "applied_tags": tags[:5],
-            "message": {"content": content, "allowed_mentions": {"parse": []}}})
-    except RuntimeError as e:
-        bot.log(f"분배글 게시 실패 ({str(e)[:120]})")
-        if " 403 " in str(e):
-            return "봇에게 분배금 포럼 글쓰기 권한이 없어요. 운영진에게 알려 주세요."
-        return f"분배글을 못 올렸어요: {str(e)[:120]}"
-    tid = th["id"]
+    tid, err = _create(st, forum, tags, title, content, uid, others)
+    if err:
+        return err
     p["post"], p["post_by"], p["post_f"] = tid, uid, fields
-    # 분배 체크리스트(epilogue_bot.distribute)가 이 글을 맡도록 등록: 글쓴이는 누른 사람, 대상은 파티원
-    st.setdefault("dist", {}).setdefault("threads", {})[tid] = {
-        "forum": forum["id"], "new": True, "owner": uid, "ids": others}
     bot.save_state(st)
     _edit_card(cfg, pid, p)
     bot.log(f"분배글 게시: {p['raid']} {tid}")
     return (f"📝 분배글을 올렸어요: <#{tid}>\n-# 곧 체크리스트가 달려요. "
             "금액이 바뀌면 카드의 [📝 분배글]을 다시 눌러 고쳐 주세요.")
+
+
+def _create(st, forum, tags, title, content, uid, others, components=None):
+    """포럼에 봇이 글을 올리고 분배 체크리스트(epilogue_bot.distribute)에 등록 (글쓴이 = uid, 대상 = others).
+    (글 ID, 오류 안내). st는 호출한 쪽이 저장."""
+    msg = {"content": content, "allowed_mentions": {"parse": []}}
+    if components:
+        msg["components"] = components
+    try:
+        th = bot.api("POST", f"/channels/{forum['id']}/threads",
+                     {"name": title[:100], "applied_tags": tags[:5], "message": msg})
+    except RuntimeError as e:
+        bot.log(f"분배글 게시 실패 ({str(e)[:120]})")
+        if " 403 " in str(e):
+            return None, "봇에게 분배금 포럼 글쓰기 권한이 없어요. 운영진에게 알려 주세요."
+        return None, f"분배글을 못 올렸어요: {str(e)[:120]}"
+    tid = th["id"]
+    st.setdefault("dist", {}).setdefault("threads", {})[tid] = {
+        "forum": forum["id"], "new": True, "owner": uid, "ids": others}
+    return tid, None
+
+
+# ---------- 기타 분배 (/기타분배: 입장 카드가 없는 길드대항전·혼테일·웨딩파퀘 등) ----------
+
+DEFAULT_EXTRA = [
+    {"key": "war", "name": "길드대항전", "emoji": "⚔️"},
+    {"key": "horntail", "name": "혼테일", "emoji": "🐉"},
+    {"key": "wedding", "name": "웨딩파퀘", "emoji": "💍"},
+    {"key": "etc", "name": "기타", "emoji": "📦"},
+]
+
+
+def extras(cfg):
+    return {x["key"]: x for x in (cfg.get("extra_dist") or DEFAULT_EXTRA)}
+
+
+def extra_forum(cfg, key):
+    """'기타' 이름이 든 분배금 포럼과 붙일 태그(미지급 + 콘텐츠 태그). 콘텐츠 태그는 이모지나 이름으로 찾음."""
+    x = extras(cfg)[key]
+    forums = [f for f in (bot.api("GET", f"/channels/{fid}")
+                          for fid in (cfg.get("distribute", {}).get("forum_channel_ids") or cfg["forum_channel_ids"])) if f]
+    f = next((f for f in forums if "기타" in f.get("name", "")), None)
+    if not f:
+        return None, []
+    tags = f.get("available_tags", [])
+    kws = cfg.get("unpaid_tag_keywords", ["미지급", "일부지급"])
+    unpaid = next((t["id"] for t in tags if kws[0] in t["name"]), None)
+    em = x["emoji"].replace("\ufe0f", "")
+    kind = next((t["id"] for t in tags if (em and em in t["name"].replace("\ufe0f", "")) or x["name"] in t["name"]), None)
+    return f, [t for t in (unpaid, kind) if t]
+
+
+def extra_head(cfg, key, now=None):
+    x = extras(cfg)[key]
+    t = kst(now or now_ms())
+    return f"{x['emoji']} {x['name']}", f"{t.month}/{t.day}({WD[t.weekday()]})"
+
+
+EDIT_BTN = [{"type": 1, "components": [
+    {"type": 2, "style": 2, "custom_id": "xdist:edit", "label": "내용 고치기", "emoji": {"name": "✏️"}}]}]
+
+
+def extra_post(cfg, key, uid, members, fields, now=None):
+    """/기타분배: 고른 사람(나 제외)을 받을 사람으로 기타-분배금 포럼에 글. 계산기·체크리스트는 입장 카드와 같음."""
+    if key not in extras(cfg):
+        return "모르는 콘텐츠예요."
+    others = [u for u in dict.fromkeys(str(m) for m in members) if u != uid][:40]
+    if not others:
+        return "받을 사람을 1명 이상 골라 주세요. (나는 자동으로 빠져요)"
+    fields = {k: (fields or {}).get(k, "") for k, _ in POST_FIELDS}
+    name, day = extra_head(cfg, key, now)
+    content = _body(f"💰 **{name} 분배금** · {day}", uid, others, fields, "글의 [✏️ 내용 고치기]를 눌러")
+    forum, tags = extra_forum(cfg, key)
+    if not forum:
+        return "기타-분배금 포럼을 못 찾았어요. 운영진에게 알려 주세요."
+    title = f"{name} {day} 분배"
+    if bot.DRY:
+        bot.log(f"기타 분배글 미리보기 ({forum.get('name')}): {title}\n{content}")
+        return "미리보기 모드라 글을 올리지 않았어요."
+    st, _ = _st()
+    tid, err = _create(st, forum, tags, title, content, uid, others, EDIT_BTN)
+    if err:
+        return err
+    st.setdefault("xdist", {})[tid] = {"key": key, "by": uid, "others": others, "f": fields, "day": day}
+    for old in sorted(st["xdist"], key=int)[:-200]:  # 최근 200개만 보관
+        st["xdist"].pop(old)
+    bot.save_state(st)
+    bot.log(f"기타 분배글 게시: {key} {tid}")
+    return f"📝 분배글을 올렸어요: <#{tid}>\n-# 곧 체크리스트가 달려요. 금액이 바뀌면 글의 [✏️ 내용 고치기]를 눌러 주세요."
+
+
+def extra_fields(tid):
+    st, _ = _st()
+    return dict((st.get("xdist", {}).get(str(tid)) or {}).get("f") or {})
+
+
+def extra_edit(cfg, tid, uid, roles, fields):
+    """기타 분배글의 [✏️ 내용 고치기]. 올린 사람·운영진만."""
+    st, _ = _st()
+    x = st.get("xdist", {}).get(str(tid))
+    if not x:
+        return "이 글은 봇이 더 이상 관리하지 않아요. 댓글로 적어 주세요."
+    if uid != x["by"] and not set(cfg["staff_role_ids"]) & set(roles or []):
+        return f"올린 사람 <@{x['by']}>·운영진만 고칠 수 있어요."
+    fields = {k: (fields or {}).get(k, "") for k, _ in POST_FIELDS}
+    name, _ = extra_head(cfg, x["key"])
+    content = _body(f"💰 **{name} 분배금** · {x['day']}", x["by"], x["others"], fields, "글의 [✏️ 내용 고치기]를 눌러")
+    if not bot.DRY:
+        try:
+            bot.thread_call(tid, "PATCH", f"/channels/{tid}/messages/{tid}",
+                            {"content": content, "allowed_mentions": {"parse": []}, "components": EDIT_BTN})
+        except RuntimeError as e:
+            return f"분배글을 못 고쳤어요: {str(e)[:120]}"
+    x["f"] = fields
+    bot.save_state(st)
+    return f"✏️ 분배글 내용을 고쳤어요: <#{tid}>"
 
 
 def again(cfg, pid, uid, ch, now=None):

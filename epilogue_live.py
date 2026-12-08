@@ -3,6 +3,7 @@
 
 - 분배 체크리스트 버튼 [철수 보냄]을 누르면 바로 체크 (글쓴이·운영진만)
 - /미지급 : 누른 사람의 아직 못 받은/안 보낸 분배금 목록 (본인에게만 보임)
+- /기타분배: 길드대항전·혼테일·웨딩파퀘·기타 분배금 글을 기타-분배금 포럼에 (받을 사람 고르기 → 드랍템 입력)
 - 입장 카드 [📝 분배글 만들기] → 봇이 분배금 포럼에 글을 대신 올리고 체크리스트(글쓴이 = 누른 사람)
 - 레이드 입장 기록: 버튼판에서 파티 단위 기록 → 재입장 가능 시각에 채널 알림(🔔 누른 사람만 멘션, DM 없음),
   자동 갱신 주간 일정표(/일정표), /쿨타임, /달력, /입장버튼
@@ -174,9 +175,10 @@ class PostModal(discord.ui.Modal, title="분배글"):
     """입장 카드의 [📝 분배글 만들기/고치기]. 다 비워도 되고(미정으로 올라감), 나중에 다시 눌러 고칠 수 있음.
     드랍템 판매금액에서 수수료(기본 5%, 상점 0%, 줄마다 % 지정 가능)를 빼고 파티 인원수로 나눈 1인당 금액을 자동 계산."""
 
-    def __init__(self, pid, old):
+    def __init__(self, pid, old, submit=None):
         super().__init__()
         self.pid = pid
+        self.submit = submit  # 기타 분배용: (inter, fields)를 받는 함수. 없으면 입장 카드 분배글
         self.inputs = {}
         specs = (("drop", "드랍템 (한 줄에 하나: 이름 판매금액)", "예: 자쿰투구 1200만 / 혼목 300만 상점 / 장공10 5000만 3%", True),
                  ("each", "1인당 분배금 (비우면 자동 계산)", "수수료 5%·상점 0%를 빼고 파티 인원수로 나눠요", False),
@@ -190,9 +192,52 @@ class PostModal(discord.ui.Modal, title="분배글"):
 
     async def on_submit(self, inter):
         fields = {k: str(v.value or "") for k, v in self.inputs.items()}
-        await reply(inter, cool.make_post, CFG, self.pid, str(inter.user.id), roles_of(inter), fields)
+        if self.submit:
+            await self.submit(inter, fields)
+        else:
+            await reply(inter, cool.make_post, CFG, self.pid, str(inter.user.id), roles_of(inter), fields)
         pending.add("distribute")  # 체크리스트 바로 달기
         wake.set()
+
+
+EXTRA_CHOICES = [app_commands.Choice(name=f"{x['emoji']} {x['name']}", value=k) for k, x in cool.extras(CFG).items()]
+
+
+class ExtraPickView(discord.ui.View):
+    """/기타분배: 받을 사람 고르기 → 드랍템 입력창."""
+
+    def __init__(self, key):
+        super().__init__(timeout=600)
+        self.key = key
+        sel = discord.ui.UserSelect(placeholder="분배금 받을 사람 고르기 (나는 자동으로 빠져요)", min_values=1, max_values=25)
+        sel.callback = self.picked
+        self.add_item(sel)
+        self.sel = sel
+
+    async def picked(self, inter):
+        ids = [str(u.id) for u in self.sel.values if not u.bot]
+        key = self.key
+
+        async def submit(minter, fields):
+            await reply(minter, cool.extra_post, CFG, key, str(minter.user.id), ids, fields)
+        await inter.response.send_modal(PostModal("", {}, submit))
+
+
+@tree.command(name="기타분배", description="길드대항전·혼테일·웨딩파퀘 등 분배금 글을 기타-분배금 포럼에 올리기", guild=GUILD)
+@app_commands.describe(콘텐츠="어떤 콘텐츠의 분배금인가요?")
+@app_commands.choices(콘텐츠=EXTRA_CHOICES)
+async def cmd_extra(inter: discord.Interaction, 콘텐츠: app_commands.Choice[str]):
+    await inter.response.send_message(
+        f"{콘텐츠.name} 분배금을 받을 사람을 골라 주세요. 고르면 드랍템 입력창이 열려요.",
+        view=ExtraPickView(콘텐츠.value), ephemeral=True)
+
+
+async def on_extra_button(inter):
+    tid = str(inter.channel_id)  # 버튼은 글(스레드)의 첫 메시지에 있음
+
+    async def submit(minter, fields):
+        await reply(minter, cool.extra_edit, CFG, tid, str(minter.user.id), roles_of(minter), fields)
+    await inter.response.send_modal(PostModal("", cool.extra_fields(tid), submit))
 
 
 async def on_raid_button(inter, cid):
@@ -225,6 +270,8 @@ async def on_interaction(inter: discord.Interaction):
     cid = (inter.data or {}).get("custom_id", "")
     if cid.startswith("raid:"):
         return await on_raid_button(inter, cid)
+    if cid == "xdist:edit":
+        return await on_extra_button(inter)
     if not cid.startswith("dist:"):
         return
     await inter.response.defer()  # 3초 안에 응답 (화면 갱신은 바로 뒤에)

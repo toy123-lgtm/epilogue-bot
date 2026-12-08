@@ -498,3 +498,38 @@ class RaidPostTest(Base):
         self.assertIn("없어", cool.make_post(self.cfg, "nope", AUTHOR, []))
         cool2 = self.party([AUTHOR])
         self.assertIn("파티원이 없어", cool2.make_post(self.cfg, "p1", AUTHOR, []))
+
+
+class ExtraPostTest(Base):
+    """/기타분배 → 기타-분배금 포럼에 콘텐츠 태그로 글 → 체크리스트·내용 고치기."""
+
+    def test_extra_post_flow(self):
+        import epilogue_cool as cool
+        self.d.forum["name"] = "🎁 기타-분배금"
+        self.d.forum["available_tags"].append({"id": "t9", "name": "🐉 혼테일"})
+        note = cool.extra_post(self.cfg, "horntail", AUTHOR, ["20", AUTHOR, "21", "20"],
+                               {"drop": "혼테일 목걸이 3000만"})
+        tid = next(t for t in self.d.threads if self.d.threads[t].get("name"))
+        self.assertIn(f"<#{tid}>", note)
+        th = self.d.threads[tid]
+        self.assertEqual(th["applied_tags"], [TAG_UNPAID, "t9"])
+        self.assertTrue(th["name"].startswith("🐉 혼테일 "))
+        body = self.d.msgs[(tid, tid)]["content"]
+        self.assertIn("받을 사람: <@20> <@21>", body)
+        self.assertIn("÷ 3명", body)
+        self.assertIn("1인당 분배금: **950만** (자동 계산)", body)
+
+        bot.distribute(self.cfg)
+        rec = self.st()[tid]
+        self.assertEqual(rec["author"], AUTHOR)
+        self.assertIn("(0/2 완료)", self.body(tid))
+
+        self.assertIn("만 고칠 수", cool.extra_edit(self.cfg, tid, "20", [], {"each": "1억"}))
+        self.assertIn("고쳤어요", cool.extra_edit(self.cfg, tid, STAFF, ["staff"], {"drop": "목걸이 6000만"}))
+        self.assertIn("1900만", self.d.msgs[(tid, tid)]["content"])
+        self.assertEqual(cool.extra_fields(tid)["drop"], "목걸이 6000만")
+
+    def test_extra_needs_people_and_forum(self):
+        import epilogue_cool as cool
+        self.assertIn("1명 이상", cool.extra_post(self.cfg, "war", AUTHOR, [AUTHOR], {}))
+        self.assertIn("포럼을 못 찾", cool.extra_post(self.cfg, "war", AUTHOR, ["20"], {}))
