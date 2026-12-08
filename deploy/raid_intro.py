@@ -2,6 +2,7 @@
 """레이드 입장 기록 첫 세팅 (서버에서 1회): 공지 + 버튼판 + 주간 일정표 게시·고정
   채널 찾기:  .venv/bin/python deploy/raid_intro.py
   게시:       .venv/bin/python deploy/raid_intro.py 채널ID
+  자동:       .venv/bin/python deploy/raid_intro.py auto   ('파티퀘스트' 카테고리의 '공지' 채널, 이미 했으면 건너뜀)
 환경변수는 /etc/epilogue-bot.env 를 그대로 씀 (sudo -E 또는 set -a; . /etc/epilogue-bot.env)."""
 import json
 import os
@@ -41,6 +42,18 @@ def main():
                 print(c["id"], cats.get(c.get("parent_id"), "-"), "/", c["name"])
         return
     ch = sys.argv[1]
+    if ch == "auto":
+        if (bot.load_state().get("raid") or {}).get("board"):
+            print("공지·버튼판·일정표: 이미 올라가 있어 건너뜀")
+            return
+        chans = bot.api("GET", f"/guilds/{cfg['guild_id']}/channels") or []
+        cats = {c["id"] for c in chans if c["type"] == 4 and "파티퀘스트" in c["name"]}
+        hit = [c for c in chans if c["type"] in (0, 5) and c.get("parent_id") in cats and "공지" in c["name"]]
+        if len(hit) != 1:
+            print(f"공지 채널을 {len(hit)}개 찾아 자동 게시 안 함:", [c["name"] for c in hit])
+            return
+        ch = hit[0]["id"]
+        print("게시 채널:", hit[0]["name"])
     none = {"parse": []}
     ids = []
     ids.append(bot.api("POST", f"/channels/{ch}/messages", {"content": NOTICE, "allowed_mentions": none})["id"])
