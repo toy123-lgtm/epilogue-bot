@@ -168,6 +168,17 @@ class RaidTest(unittest.TestCase):
         self.assertIn("**수 12/9**", text)
         self.assertIn("🔥 자쿰 21:30~ · <@5> 외 1명", text)
         self.assertNotIn("두꺼비", text)  # 7일 뒤(12/15)는 이번 주 표 밖
+        self.assertEqual(edits[-1]["components"][0]["components"][0]["custom_id"], "raid:cal:")
+
+    def test_board_gets_button_once_after_upgrade(self):
+        # 예전 버전(버튼 없음)으로 그려 둔 일정표 → 켜질 때 1번 수정해서 버튼을 붙이고, 그 뒤엔 같은 내용이면 생략
+        old = cool.weekly(self.cfg, {}, self.t0)["content"].rsplit("\n", 1)[0]
+        bot.save_state({"raid": {"seq": 0, "parties": {}, "board": {"ch": "B", "msg": "BM", "day": None, "last": old}}})
+        cool.refresh_board(self.cfg, now=self.t0)
+        cool.refresh_board(self.cfg, now=self.t0 + 60000)
+        edits = [b for m, p, b in self.calls if m == "PATCH" and p == "/channels/B/messages/BM"]
+        self.assertEqual(len(edits), 1)
+        self.assertIn("components", edits[0])
 
     def test_cleanup_and_month_events(self):
         cool.record(self.cfg, "toad", "5", [], "CH", now=self.t0)
