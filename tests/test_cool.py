@@ -352,3 +352,16 @@ class PartyThreadTest(unittest.TestCase):
         cool.delete(cfg, "p1", "99", ["staff"])
         self.assertIn(("PATCH", "/channels/m1", {"archived": True}), self.calls)
 
+    def test_migrate_public_cards(self):
+        cfg = {"guild_id": "G", "staff_role_ids": ["staff"], "cooldown": {"private_threads": False}}
+        cool.record(cfg, "zakum", "5", ["6"], "CH", now=self.t0)
+        cool.subscribe(cfg, "p1", "6")
+        self.calls.clear()
+        cfg["cooldown"]["private_threads"] = True
+        self.assertEqual(cool.migrate_private(cfg), 1)
+        p = self.parties()["p1"]
+        self.assertEqual(p["parent"], "CH")
+        self.assertEqual(p["subs"], ["6"])
+        self.assertIn(("DELETE", "/channels/CH/messages/m1", None), self.calls)
+        self.assertEqual(cool.migrate_private(cfg), 0)  # 두 번째는 할 일 없음
+

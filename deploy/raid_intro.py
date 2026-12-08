@@ -72,6 +72,9 @@ def main():
         if (bot.load_state().get("raid") or {}).get("board"):
             print("공지·버튼판·일정표: 이미 올라가 있음 (내용이 바뀌었으면 고침)")
             refresh(cfg)
+            n = cool.migrate_private(cfg)
+            if n:
+                print(f"공개 입장 카드 {n}개를 파티원 전용 스레드로 옮김")
             return
         chans = bot.api("GET", f"/guilds/{cfg['guild_id']}/channels") or []
         cats = {c["id"] for c in chans if c["type"] == 4 and "파티퀘스트" in c["name"]}
