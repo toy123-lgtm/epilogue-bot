@@ -148,6 +148,28 @@ class RaidTest(unittest.TestCase):
         self.assertIn("파티 전체", cool.delete(self.cfg, "p1", "99", ["staff"]))
         self.assertEqual(self.parties(), {})
 
+    def test_no_duplicate_record(self):
+        self.cfg["guild_id"] = "G"
+        cool.record(self.cfg, "toad", "5", ["6"], "CH", now=self.t0)
+        # 같은 파티원이 또 누름 → 막고 기존 카드 안내
+        ok, note = cool.record(self.cfg, "toad", "6", ["5"], "CH", now=self.t0 + H)
+        self.assertFalse(ok)
+        self.assertIn("이미 기록돼 있어요", note)
+        self.assertIn("discord.com/channels/G/CH/m1", note)
+        # 겹치는 사람 하나라도 있으면 막음, 다른 레이드나 다른 사람은 됨
+        self.assertFalse(cool.record(self.cfg, "toad", "7", ["6"], "CH", now=self.t0 + H)[0])
+        self.assertTrue(cool.record(self.cfg, "toad", "7", ["8"], "CH", now=self.t0 + H)[0])
+        self.assertTrue(cool.record(self.cfg, "cwk", "5", ["6"], "CH", now=self.t0 + H)[0])
+        # 쿨타임이 지나면 다시 기록 가능, 과거 시각으로 겹치게 넣는 것도 막음
+        self.assertTrue(cool.record(self.cfg, "toad", "5", ["6"], "CH", now=self.t0 + 168 * H)[0])
+        self.assertFalse(cool.record(self.cfg, "toad", "5", [], "CH", at_text="어제 21:30",
+                                     now=self.t0 + 168 * H + H)[0])
+        self.assertEqual(len([p for p in self.parties().values() if p["raid"] == "toad"]), 3)
+
+    def test_no_duplicate_horntail(self):
+        cool.record(self.cfg, "horntail", "5", [], "CH", now=self.t0)
+        self.assertFalse(cool.record(self.cfg, "horntail", "6", [], "CH", now=self.t0 + H)[0])
+
     def test_horntail_delete_only_me(self):
         cool.record(self.cfg, "horntail", "5", [], "CH", now=self.t0)
         self.assertIn("내 기록만", cool.delete(self.cfg, "p1", "6", []))
