@@ -189,15 +189,19 @@ class RaidTest(unittest.TestCase):
         cool.record(self.cfg, "toad", "7", [], "CH", now=self.t0)
         edits = [b for m, p, b in self.calls if m == "PATCH" and p == "/channels/B/messages/BM"]
         self.assertTrue(edits)
-        text = cool.weekly(self.cfg, self.parties(), self.t0)["content"]
+        # 채널 일정표엔 남의 일정이 없음 (안내+버튼만)
+        self.assertNotIn("<@", edits[-1]["content"])
+        self.assertEqual([b["custom_id"] for b in edits[-1]["components"][0]["components"]], ["raid:week:", "raid:cal:"])
+        text = cool.my_week(self.cfg, "6", self.t0)
         self.assertIn("**수 12/9**", text)
         self.assertIn("🔥 자쿰 21:30~ · <@5> 외 1명", text)
         self.assertNotIn("두꺼비", text)  # 7일 뒤(12/15)는 이번 주 표 밖
-        self.assertEqual(edits[-1]["components"][0]["components"][0]["custom_id"], "raid:cal:")
+        # 파티에 없는 사람은 그 파티 일정이 안 보임
+        self.assertIn("내 파티가 없어요", cool.my_week(self.cfg, "99", self.t0))
 
     def test_board_gets_button_once_after_upgrade(self):
         # 예전 버전(버튼 없음)으로 그려 둔 일정표 → 켜질 때 1번 수정해서 버튼을 붙이고, 그 뒤엔 같은 내용이면 생략
-        old = cool.weekly(self.cfg, {}, self.t0)["content"].rsplit("\n", 1)[0]
+        old = "2" + cool.weekly(self.cfg, {}, self.t0)["content"].rsplit("\n", 1)[0]
         bot.save_state({"raid": {"seq": 0, "parties": {}, "board": {"ch": "B", "msg": "BM", "day": None, "last": old}}})
         cool.refresh_board(self.cfg, now=self.t0)
         cool.refresh_board(self.cfg, now=self.t0 + 60000)
@@ -213,6 +217,8 @@ class RaidTest(unittest.TestCase):
         self.assertEqual([e[0] for e in toad], [15, 22, 29])
         self.assertEqual([e[3] for e in toad], [False, True, True])
         self.assertEqual([e[0] for e in ev if e[2] == "zakum"], [9])  # 매일 레이드는 예상 안 함
+        self.assertEqual(cool.month_events(self.cfg, self.parties(), 2026, 12, "99"), [])  # 남의 파티는 달력에 없음
+        self.assertEqual(len(cool.month_events(self.cfg, self.parties(), 2026, 12, "5")), len(ev))
         cool.due(self.cfg, self.t0 + 168 * H + 3 * 24 * H)
         self.assertEqual(self.parties(), {})
 

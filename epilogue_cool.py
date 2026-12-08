@@ -6,7 +6,7 @@
 - 버튼판의 레이드 버튼 → 같이 들어간 사람 고르기 → 채널에 파티 카드 1개 (멘션 알림 없음)
   · 혼테일처럼 길드 전체가 가는 레이드(all)는 사람 고르기 없이 바로 기록
 - 다시 입장 가능해지는 시각에 그 카드에 답글로 1번 알림. 🔔 알림 받기를 누른 사람만 멘션 (기본은 아무도 안 받음)
-- 주간 일정표: 고정 메시지 1개를 봇이 고쳐 씀. 월간 달력은 /달력 또는 일정표의 [📅 이번 달 달력] 버튼 (이미지, 누른 사람에게만)
+- 일정표: 채널의 고정 메시지 1개는 안내+버튼만. [이번 주 내 일정]·[이번 달 달력]·/달력·/쿨타임은 누른 사람이 낀 파티만 그 사람에게만 보여줌
 - 개인 DM은 보내지 않음
 
 기록: state["raid"] = {"seq": n, "parties": {pid: {...}}, "board": {"ch", "msg", "day"}}
@@ -243,9 +243,11 @@ def card(cfg, pid, p):
             "allowed_mentions": {"parse": []}}
 
 
-def weekly(cfg, parties, now=None):
-    """오늘부터 7일 동안 다시 입장 가능해지는 파티 목록 (날짜별)."""
+def weekly(cfg, parties, now=None, uid=None):
+    """오늘부터 7일 동안 다시 입장 가능해지는 파티 목록 (날짜별). uid를 주면 그 사람이 낀 파티만 (나에게만 보이는 화면용)."""
     now = now or now_ms()
+    if uid:
+        parties = {k: p for k, p in parties.items() if in_party(p, uid)}
     today = kst(now).replace(hour=0, minute=0, second=0, microsecond=0)
     start = int(today.timestamp() * 1000)
     days = [[] for _ in range(7)]
@@ -258,7 +260,8 @@ def weekly(cfg, parties, now=None):
         if 0 <= i < 7:
             days[i].append((t, p))
     end = today + timedelta(days=6)
-    lines = [f"📅 **이번 주 레이드 입장 가능 일정** ({today.month}/{today.day} ~ {end.month}/{end.day})"]
+    title = "내 레이드 이번 주 입장 가능 일정" if uid else "이번 주 레이드 입장 가능 일정"
+    lines = [f"📅 **{title}** ({today.month}/{today.day} ~ {end.month}/{end.day})"]
     empty = []
     for i, items in enumerate(days):
         d = today + timedelta(days=i)
@@ -276,17 +279,34 @@ def weekly(cfg, parties, now=None):
     if empty:
         lines.append(f"-# {', '.join(empty)}: 없음")
     if not any(days):
-        lines.append("아직 기록된 입장이 없어요. 파티가 입장해서 버튼판에 기록하면 "
-                     "여기와 달력에 '🔥 자쿰 21:30~ · @이름'처럼 다시 입장 가능한 시각이 떠요.")
-    lines.append(f"-# 시간은 '그때부터 입장 가능' · ✅ 지금 가능 · 갱신 {when(now)}")
-    return {"content": "\n".join(lines)[:1990], "components": BOARD_BUTTONS, "allowed_mentions": {"parse": []}}
+        lines.append("이번 주에 다시 입장 가능해지는 내 파티가 없어요. 입장할 때 버튼판에서 기록하면 "
+                     "여기와 달력에 '🔥 자쿰 21:30~ · @이름'처럼 떠요.")
+    lines.append("-# 시간은 '그때부터 입장 가능' · ✅ 지금 가능 · 내가 같이 간 파티만 보여요 (나에게만 보임)")
+    return {"content": "\n".join(lines)[:1990], "allowed_mentions": {"parse": []}}
+
+
+def my_week(cfg, uid, now=None):
+    """주간 일정표의 [📅 이번 주 내 일정] 버튼. 누른 사람이 낀 파티만, 누른 사람에게만."""
+    view(uid)
+    _, r = _st()
+    return weekly(cfg, r["parties"], now, uid)["content"]
+
+
+def board(cfg):
+    """채널에 고정된 일정표 메시지. 다른 사람 일정은 안 보이게 안내와 버튼만 두고, 내용은 누른 사람에게만 보여줌."""
+    return {"content": "📅 **레이드 일정 보기** (누른 사람에게만 보여요)\n"
+                       "• **이번 주 내 일정**: 내가 같이 간 파티가 언제부터 다시 입장 가능한지\n"
+                       "• **이번 달 달력**: 내 파티 일정을 달력으로\n"
+                       "-# 레이드별 남은 시간만 빠르게 보려면 `/쿨타임`",
+            "components": BOARD_BUTTONS, "allowed_mentions": {"parse": []}}
 
 
 # 주간 일정표 아래 버튼. custom_id로 처리해서 봇을 다시 켜도 그대로 동작함.
 # 버튼을 바꾸면 BOARD_VER를 올려야 기존 일정표 메시지에 반영됨 (내용이 같으면 수정을 생략하므로)
-BOARD_VER = "2"
+BOARD_VER = "3"
 BOARD_BUTTONS = [{"type": 1, "components": [
-    {"type": 2, "style": 1, "custom_id": "raid:cal:", "label": "이번 달 달력", "emoji": {"name": "📅"}}]}]
+    {"type": 2, "style": 1, "custom_id": "raid:week:", "label": "이번 주 내 일정", "emoji": {"name": "📅"}},
+    {"type": 2, "style": 2, "custom_id": "raid:cal:", "label": "이번 달 달력", "emoji": {"name": "📆"}}]}]
 
 
 def view(uid):
@@ -849,8 +869,8 @@ def refresh_board(cfg, force=False, now=None):
     b = r.get("board")
     if not b or bot.DRY:
         return
-    body = weekly(cfg, r["parties"], now)
-    key = BOARD_VER + body["content"].rsplit("\n", 1)[0]  # 갱신 시각 줄 빼고 같으면 수정 생략
+    body = board(cfg)
+    key = BOARD_VER + body["content"]  # 같으면 수정 생략
     if not force and b.get("last") == key:
         return
     try:
@@ -919,7 +939,7 @@ def due(cfg, now=None):
 
 # ---------- 월간 달력 이미지 ----------
 
-def month_events(cfg, parties, year, month):
+def month_events(cfg, parties, year, month, uid=None):
     """해당 달의 (일, 시각 ms, 레이드키, 예상 여부). 7일 레이드는 매주 같은 시각으로 가정한 예상치 포함.
     자쿰처럼 매일 하는 레이드는 다음 1번만 (파티가 매번 달라 예상이 의미 없음)."""
     first = datetime(year, month, 1, tzinfo=KST)
@@ -927,7 +947,8 @@ def month_events(cfg, parties, year, month):
     lo, hi = int(first.timestamp() * 1000), int(nxt.timestamp() * 1000)
     out, seen = [], set()
     shown = active(cfg)
-    for p in sorted((p for p in parties.values() if p["raid"] in shown), key=lambda p: -p["at"]):
+    mine = [p for p in parties.values() if p["raid"] in shown and (not uid or in_party(p, uid))]
+    for p in sorted(mine, key=lambda p: -p["at"]):
         hours = float(raid(cfg, p["raid"]).get("hours", 168))
         t, k = next_at(cfg, p), 0
         while t < hi:
@@ -942,8 +963,8 @@ def month_events(cfg, parties, year, month):
     return sorted(out, key=lambda e: e[1])
 
 
-def month_image(cfg, now=None, font_path=None):
-    """이번 달 달력 PNG (bytes). Pillow·한글 글꼴(fonts-noto-cjk) 필요."""
+def month_image(cfg, now=None, font_path=None, uid=None):
+    """이번 달 달력 PNG (bytes). uid를 주면 그 사람이 낀 파티만. Pillow·한글 글꼴(fonts-noto-cjk) 필요."""
     import calendar
     import io
     from PIL import Image, ImageDraw, ImageFont
@@ -951,14 +972,14 @@ def month_image(cfg, now=None, font_path=None):
     n = kst(now)
     year, month = n.year, n.month
     _, r = _st()
-    ev = month_events(cfg, r["parties"], year, month)
+    ev = month_events(cfg, r["parties"], year, month, uid)
     fp = font_path or conf(cfg)[0].get("font", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc")
     fs, f, fb = (ImageFont.truetype(fp, s) for s in (13, 15, 20))
     cw, chh, top = 128, 96, 76
     weeks = calendar.Calendar(0).monthdayscalendar(year, month)
     im = Image.new("RGB", (cw * 7 + 20, top + 30 + chh * len(weeks) + 12), "#2b2d31")
     d = ImageDraw.Draw(im)
-    d.text((12, 14), f"{year}년 {month}월 레이드 입장 가능 일정", fill="#f2f3f5", font=fb)
+    d.text((12, 14), f"{year}년 {month}월 " + ("내 " if uid else "") + "레이드 입장 가능 일정", fill="#f2f3f5", font=fb)
     d.text((12, 46), "시각 = 그때부터 입장 가능 · 흐린 칸 = 매주 같은 시각으로 가정한 예상"
            + ("" if ev else " · 아직 기록된 입장이 없어요"), fill="#949ba4", font=fs)
     for i, w in enumerate(WD):
