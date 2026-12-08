@@ -3,7 +3,7 @@
 
 - 분배 체크리스트 버튼 [철수 보냄]을 누르면 바로 체크 (글쓴이·운영진만)
 - /미지급 : 누른 사람의 아직 못 받은/안 보낸 분배금 목록 (본인에게만 보임)
-- /기타분배: 길드대항전·혼테일·웨딩파퀘·기타 분배금 글을 기타-분배금 포럼에 (받을 사람 고르기 → 드랍템 입력)
+- /기타분배: 길드대항전·네오도쿄·웨딩파퀘·기타 분배금 글을 기타-분배금 포럼에 (받을 사람 고르기 → 드랍템 입력)
 - 입장 카드 [📝 분배글 만들기] → 봇이 분배금 포럼에 글을 대신 올리고 체크리스트(글쓴이 = 누른 사람)
 - 레이드 입장 기록: 버튼판에서 파티 단위 기록 → 재입장 가능 시각에 채널 알림(🔔 누른 사람만 멘션, DM 없음),
   자동 갱신 주간 일정표(/일정표), /쿨타임, /달력, /입장버튼
@@ -223,7 +223,7 @@ class ExtraPickView(discord.ui.View):
         await inter.response.send_modal(PostModal("", {}, submit))
 
 
-@tree.command(name="기타분배", description="길드대항전·혼테일·웨딩파퀘 등 분배금 글을 기타-분배금 포럼에 올리기", guild=GUILD)
+@tree.command(name="기타분배", description="길드대항전·네오도쿄·웨딩파퀘 등 분배금 글을 기타-분배금 포럼에 올리기", guild=GUILD)
 @app_commands.describe(콘텐츠="어떤 콘텐츠의 분배금인가요?")
 @app_commands.choices(콘텐츠=EXTRA_CHOICES)
 async def cmd_extra(inter: discord.Interaction, 콘텐츠: app_commands.Choice[str]):

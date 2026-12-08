@@ -506,14 +506,14 @@ class ExtraPostTest(Base):
     def test_extra_post_flow(self):
         import epilogue_cool as cool
         self.d.forum["name"] = "🎁 기타-분배금"
-        self.d.forum["available_tags"].append({"id": "t9", "name": "🐉 혼테일"})
-        note = cool.extra_post(self.cfg, "horntail", AUTHOR, ["20", AUTHOR, "21", "20"],
-                               {"drop": "혼테일 목걸이 3000만"})
+        self.d.forum["available_tags"].append({"id": "t9", "name": "네오도쿄"})
+        note = cool.extra_post(self.cfg, "neotokyo", AUTHOR, ["20", AUTHOR, "21", "20"],
+                               {"drop": "목걸이 3000만"})
         tid = next(t for t in self.d.threads if self.d.threads[t].get("name"))
         self.assertIn(f"<#{tid}>", note)
         th = self.d.threads[tid]
         self.assertEqual(th["applied_tags"], [TAG_UNPAID, "t9"])
-        self.assertTrue(th["name"].startswith("🐉 혼테일 "))
+        self.assertTrue(th["name"].startswith("🗼 네오도쿄 "))
         body = self.d.msgs[(tid, tid)]["content"]
         self.assertIn("받을 사람: <@20> <@21>", body)
         self.assertIn("÷ 3명", body)

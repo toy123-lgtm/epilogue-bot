@@ -629,11 +629,11 @@ def _create(st, forum, tags, title, content, uid, others, components=None):
     return tid, None
 
 
-# ---------- 기타 분배 (/기타분배: 입장 카드가 없는 길드대항전·혼테일·웨딩파퀘 등) ----------
+# ---------- 기타 분배 (/기타분배: 입장 카드가 없는 길드대항전·네오도쿄·웨딩파퀘 등) ----------
 
 DEFAULT_EXTRA = [
     {"key": "war", "name": "길드대항전", "emoji": "⚔️"},
-    {"key": "horntail", "name": "혼테일", "emoji": "🐉"},
+    {"key": "neotokyo", "name": "네오도쿄", "emoji": "🗼"},
     {"key": "wedding", "name": "웨딩파퀘", "emoji": "💍"},
     {"key": "etc", "name": "기타", "emoji": "📦"},
 ]
