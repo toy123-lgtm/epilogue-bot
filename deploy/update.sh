@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# 서버에서 실행: 최신 코드 받기 → 설치 갱신 → (처음 1번) 공지·버튼판·일정표 게시 → 재시작 → 점검 결과 출력
+# Cloud Shell에서 한 줄:  ssh -i ~/.ssh/epilogue ubuntu@$(cat ~/epilogue-ip) 'bash ~/epilogue-bot/deploy/update.sh'
+set -uo pipefail
+cd /home/ubuntu/epilogue-bot
+git pull -q origin main && echo "✅ 코드: $(git log --oneline -1)"
+bash deploy/setup.sh >/tmp/epilogue-setup.log 2>&1 && echo "✅ 설치 갱신 완료" || { echo "❌ 설치 실패:"; tail -5 /tmp/epilogue-setup.log; }
+sudo systemctl stop epilogue-bot
+sudo bash -c 'set -a; . /etc/epilogue-bot.env; set +a; cd /home/ubuntu/epilogue-bot && .venv/bin/python -I deploy/raid_intro.py auto' 2>&1 | grep -v "^\[" | tail -5
+sudo chown ubuntu:ubuntu /var/lib/epilogue-bot/state.json
+sudo systemctl start epilogue-bot
+sleep 20
+echo "---- 점검 ----"
+echo "서비스: $(systemctl is-active epilogue-bot) (켜진 시각 $(systemctl show -p ActiveEnterTimestamp --value epilogue-bot))"
+echo "재시작 횟수: $(systemctl show -p NRestarts --value epilogue-bot)"
+echo "메모리 여유: $(free -m | awk '/Mem/{print $7}')MB, 디스크 여유: $(df -h / | awk 'NR==2{print $4}')"
+echo "최근 오류(24시간): $(journalctl -u epilogue-bot --since '24 hours ago' --no-pager | grep -ciE 'error|traceback|실패')건"
+journalctl -u epilogue-bot --no-pager -n 8 | grep -v 'voice will' | cut -c17-170
