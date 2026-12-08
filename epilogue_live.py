@@ -114,17 +114,17 @@ async def cmd_cool(inter: discord.Interaction):
     await reply(inter, cool.listing, CFG, str(inter.user.id))
 
 
-@tree.command(name="달력", description="이번 달 레이드 입장 가능 일정 달력 (나에게만 보여요)", guild=GUILD)
+@tree.command(name="달력", description="이번 달 내 레이드 입장 가능 일정 달력 (나에게만 보여요)", guild=GUILD)
 async def cmd_month(inter: discord.Interaction):
     await send_month(inter)
 
 
 async def send_month(inter):
-    """/달력과 주간 일정표의 [📅 이번 달 달력] 버튼 공용. 누른 사람에게만 보임."""
+    """/달력과 일정표의 [📆 이번 달 달력] 버튼 공용. 누른 사람이 낀 파티만, 누른 사람에게만 보임."""
     await inter.response.defer(ephemeral=True, thinking=True)
     try:
         await work(cool.view, str(inter.user.id))
-        png = await work(cool.month_image, CFG)
+        png = await work(cool.month_image, CFG, None, None, str(inter.user.id))
         await inter.followup.send(file=discord.File(io.BytesIO(png), "raid-month.png"), ephemeral=True)
     except Exception as e:
         logging.exception("달력 실패")
@@ -146,14 +146,14 @@ async def cmd_panel(inter: discord.Interaction):
     await reply(inter, post)
 
 
-@tree.command(name="일정표", description="(운영진) 이 채널에 자동 갱신되는 주간 레이드 일정표 올리기", guild=GUILD)
+@tree.command(name="일정표", description="(운영진) 이 채널에 레이드 일정 보기 버튼(내 일정·달력) 올리기", guild=GUILD)
 @app_commands.default_permissions(manage_guild=True)
 async def cmd_board(inter: discord.Interaction):
     def post():
         msg = bot.api("POST", f"/channels/{inter.channel_id}/messages",
                       {"content": "📅 일정표 준비 중…", "allowed_mentions": {"parse": []}})
         cool.set_board(CFG, inter.channel_id, msg["id"])
-        return "주간 일정표를 올렸어요. 고정(핀)해 주세요. 예전 일정표는 더 이상 갱신되지 않아요."
+        return "일정 보기 버튼을 올렸어요. 고정(핀)해 주세요. 예전 일정표 메시지는 지워도 돼요."
     await reply(inter, post)
 
 
@@ -298,6 +298,8 @@ async def on_raid_button(inter, cid):
         return await reply(inter, cool.again, CFG, arg, uid, ch)
     if act == "cal":
         return await send_month(inter)
+    if act == "week":
+        return await reply(inter, cool.my_week, CFG, uid)
 
 
 @client.event
