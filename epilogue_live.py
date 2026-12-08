@@ -181,7 +181,8 @@ class PostModal(discord.ui.Modal, title="분배글"):
         self.submit = submit  # 기타 분배용: (inter, fields)를 받는 함수. 없으면 입장 카드 분배글
         self.inputs = {}
         specs = (("drop", "드랍템 (한 줄에 하나: 이름 판매금액)", "예: 자쿰투구 1200만 / 혼목 300만 상점 / 장공10 5000만 3%", True),
-                 ("each", "1인당 분배금 (비우면 자동 계산)", "수수료 5%·상점 0%를 빼고 파티 인원수로 나눠요", False),
+                 ("split", "나누는 인원 (비우면 태그된 사람 + 나)", "외부인이 있으면 숫자로: 예) 6", False),
+                 ("each", "1인당 분배금 (비우면 자동 계산)", "수수료 5%·상점 0%를 빼고 나누는 인원으로 나눠요", False),
                  ("memo", "메모 (사람별 금액이 다르면 여기에)", "예: 홍길동 250만, 나머지 200만", True))
         for k, label, ph, para in specs:
             ti = discord.ui.TextInput(label=label, placeholder=ph, required=False, default=old.get(k) or None,

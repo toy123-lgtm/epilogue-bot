@@ -482,7 +482,7 @@ def forum_for(cfg, key):
     return f, [t for t in (unpaid, kind) if t]
 
 
-POST_FIELDS = (("drop", "드랍템"), ("each", "1인당 분배금"), ("memo", "메모"))
+POST_FIELDS = (("drop", "드랍템"), ("split", "나누는 인원"), ("each", "1인당 분배금"), ("memo", "메모"))
 FEE = 5  # 기본 판매 수수료(%). 상점 판매는 0
 
 
@@ -549,13 +549,18 @@ def post_body(cfg, p, uid, f):
 
 
 def _body(head, uid, others, f, how):
-    n = len(others) + 1  # 정산하는 사람 포함 파티 전체로 나눔
+    n = len(others) + 1  # 기본: 정산하는 사람 포함 태그된 파티 전체로 나눔
+    m = re.search(r"\d+", f.get("split") or "")
+    custom = bool(m) and 0 < int(m[0]) <= 100
+    if custom:  # 외부인(태그 안 된 손님)이 있으면 나누는 인원을 직접 지정
+        n = int(m[0])
     items, total, each = calc(f.get("drop"), n)
     lines = [head, f"정산: <@{uid}>"]
     lines.append("드랍템:" + ("" if items else " 미정"))
     lines += items
     if total:
-        lines.append(f"합계(수수료 뺀 금액): **{meso(total)}** ÷ {n}명")
+        lines.append(f"합계(수수료 뺀 금액): **{meso(total)}** ÷ 나누는 인원 {n}명"
+                     + (" (직접 지정)" if custom else ""))
     own = (f.get("each") or "").strip()
     lines.append("1인당 분배금: " + (f"**{own}**" if own else f"**{meso(each)}** (자동 계산)" if each else "미정"))
     memo = (f.get("memo") or "").strip()
