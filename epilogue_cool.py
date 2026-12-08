@@ -469,16 +469,79 @@ def forum_for(cfg, key):
     return f, [t for t in (unpaid, kind) if t]
 
 
-POST_FIELDS = (("drop", "드랍템"), ("sale", "판매 금액"), ("each", "1인당 분배금"), ("memo", "메모"))
+POST_FIELDS = (("drop", "드랍템"), ("each", "1인당 분배금"), ("memo", "메모"))
+FEE = 5  # 기본 판매 수수료(%). 상점 판매는 0
+
+
+def money(text):
+    """'1200만', '1억 2000만', '12.5만', '1,200,000', '300' → 메소 정수. 못 읽으면 None.
+    단위 없이 1만 미만 숫자는 '만' 단위로 봄 (예: 1200 → 1200만)."""
+    t = text.replace(",", "").replace(" ", "")
+    m = re.fullmatch(r"(?:(\d+(?:\.\d+)?)억)?(?:(\d+(?:\.\d+)?)만)?(?:(\d+(?:\.\d+)?)천)?(\d+)?(?:메소|원)?", t)
+    if not m or not any(m.groups()):
+        return None
+    eok, man, chun, rest = (float(x) if x else 0 for x in m.groups())
+    if not (eok or man or chun) and rest < 10000:
+        rest *= 10000
+    return int(eok * 1e8 + man * 1e4 + chun * 1e3 + rest)
+
+
+def meso(v):
+    """메소를 읽기 쉽게: 2280000 → '228만', 1234567 → '123만 4,567', 1.2억 → '1억 2000만'."""
+    eok, r = divmod(int(v), 10 ** 8)
+    man, rest = divmod(r, 10 ** 4)
+    out = (f"{eok}억 " if eok else "") + (f"{man}만 " if man else "") + (f"{rest:,}" if rest or not (eok or man) else "")
+    return out.strip()
+
+
+def calc(drop, n):
+    """드랍템 한 줄에 하나: '아이템 금액' (수수료 5%) / '아이템 금액 상점' (0%) / '아이템 금액 3%' (직접 지정).
+    (본문 줄 목록, 수수료 뺀 합계, 1인당 금액). 금액이 없는 줄은 '금액 미정'으로 두고 합계에서 뺌."""
+    lines, total = [], 0
+    for raw in (drop or "").splitlines():
+        line = raw.strip().lstrip("-·•*").strip()
+        if not line:
+            continue
+        fee = FEE
+        shop = re.search(r"\(?상점(?:판매)?\)?", line)
+        if shop:
+            fee, line = 0, (line[:shop.start()] + line[shop.end():]).strip()
+        pm = re.search(r"(\d+(?:\.\d+)?)\s*%", line)
+        if pm:
+            fee, line = float(pm[1]), (line[:pm.start()] + line[pm.end():]).strip()
+        # 마지막 단어가 금액. 그 앞 단어가 억/만/천으로 끝나면 같이 묶음 (예: '1억 2000만', '장공 10 5000만')
+        words, amt, name = line.split(), None, line
+        if len(words) >= 2 and money(words[-1]) is not None:
+            k = len(words) - 1
+            while k > 1 and re.fullmatch(r"[\d.,]+[억만천]", words[k - 1]):
+                k -= 1
+            amt, name = money("".join(words[k:])), " ".join(words[:k])
+        if amt is None:
+            lines.append(f"· {name} (금액 미정)")
+            continue
+        net = int(amt * (100 - fee) / 100)
+        total += net
+        tag = "상점" if shop and fee == 0 else f"수수료 {fee:g}%"
+        lines.append(f"· {name} {meso(amt)} ({tag}) → {meso(net)}")
+    each = total // n if total and n else 0
+    return lines, total, each
 
 
 def post_body(cfg, p, uid, f):
-    """분배글 본문. 금액 계산은 하지 않음 (드랍템마다 달라서 정산하는 사람이 직접 적음). 빈 칸은 '미정'."""
+    """분배글 본문. 드랍템 금액으로 수수료(기본 5%, 상점 0)를 빼고 파티 인원수로 나눈 1인당 금액을 계산.
+    1인당을 직접 적으면 그 값을 씀. 사람마다 금액이 다르면 메모에. 빈 칸은 '미정'."""
     others = [u for u in p["members"] if u != uid]
+    n = len(others) + 1  # 정산하는 사람 포함 파티 전체로 나눔
+    items, total, each = calc(f.get("drop"), n)
     lines = [f"💰 **{label(cfg, p['raid'])} 분배금** · 입장 {when(p['at'])}", f"정산: <@{uid}>"]
-    for k, name in POST_FIELDS:
-        v = (f.get(k) or "").strip()
-        lines.append(f"{name}: " + (v if v else ("-" if k == "memo" else "미정")))
+    lines.append("드랍템:" + ("" if items else " 미정"))
+    lines += items
+    if total:
+        lines.append(f"합계(수수료 뺀 금액): **{meso(total)}** ÷ {n}명")
+    own = (f.get("each") or "").strip()
+    lines.append("1인당 분배금: " + (f"**{own}**" if own else f"**{meso(each)}** (자동 계산)" if each else "미정"))
+    memo = (f.get("memo") or "").strip()
+    lines.append(f"메모: {memo}" if memo else "메모: -")
     lines += ["받을 사람: " + " ".join(f"<@{u}>" for u in others),
               "-# 입장 기록 카드에서 봇이 대신 올린 글이에요. 내용은 정산하는 사람이 카드의 [📝 분배글]을 "
               "다시 눌러 고칠 수 있어요. 사람마다 금액이 다르면 메모에 적고, 보낸 뒤 아래 [이름 보냄]을 눌러 주세요."]
