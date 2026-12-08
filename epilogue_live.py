@@ -3,13 +3,15 @@
 
 - 분배 체크리스트 버튼 [철수 보냄]을 누르면 바로 체크 (글쓴이·운영진만)
 - /미지급 : 누른 사람의 아직 못 받은/안 보낸 분배금 목록 (본인에게만 보임)
-- 레이드 입장 쿨타임: 입장 버튼·/입장 으로 기록하면 7일 뒤 다시 입장 가능할 때 DM 알림 (/쿨타임, /입장취소, /입장버튼)
+- 레이드 입장 기록: 버튼판에서 파티 단위 기록 → 재입장 가능 시각에 채널 알림(🔔 누른 사람만 멘션, DM 없음),
+  자동 갱신 주간 일정표(/일정표), /쿨타임, /달력, /입장버튼
 - 기존 epilogue_bot.py auto 작업을 2분마다 실행, 새 분배금 글·가입 인증 반응은 바로 처리
 
 실행: python epilogue_live.py epilogue_config.json
 환경변수: DISCORD_TOKEN, DRY_RUN=false, EPILOGUE_STATE(기록 파일 경로), ALERT_WEBHOOK, SHEET_WEBHOOK
 """
 import asyncio
+import io
 import json
 import logging
 import sys
@@ -62,27 +64,25 @@ async def cmd_unpaid(inter: discord.Interaction):
                                       allowed_mentions=discord.AllowedMentions.none())
 
 
-_, RAIDS = cool.conf(CFG)
-RAID_CHOICES = [app_commands.Choice(name=f"{r['emoji']} {r['name']}", value=k) for k, r in RAIDS.items()]
 NONE = discord.AllowedMentions.none()
+
+
+def roles_of(inter):
+    return [str(r.id) for r in getattr(inter.user, "roles", [])]
 
 
 async def reply(inter, fn, *args):
     """기록 파일 작업이 밀려 있어도 3초 제한에 안 걸리게 먼저 응답 예약 후 결과 전송 (나에게만 보임)."""
-    await inter.response.defer(ephemeral=True, thinking=True)
+    if not inter.response.is_done():
+        await inter.response.defer(ephemeral=True, thinking=True)
     try:
         text = await work(fn, *args)
     except Exception as e:
         logging.exception("처리 실패")
         text = f"처리 중 오류가 났어요: {str(e)[:150]}"
+    if isinstance(text, tuple):
+        text = text[1]
     await inter.followup.send(text, ephemeral=True, allowed_mentions=NONE)
-
-
-@tree.command(name="입장", description="레이드 입장 기록 → 7일 뒤 다시 들어갈 수 있을 때 DM 알림", guild=GUILD)
-@app_commands.describe(레이드="입장한 레이드", 시각="비우면 지금. 예: 21:30, 어제 21:30, 12/8 21:30, 30분전")
-@app_commands.choices(레이드=RAID_CHOICES)
-async def cmd_enter(inter: discord.Interaction, 레이드: app_commands.Choice[str], 시각: str = ""):
-    await reply(inter, cool.record, CFG, str(inter.user.id), 레이드.value, 시각)
 
 
 @tree.command(name="쿨타임", description="내 레이드별 다음 입장 가능 시각 (나에게만 보여요)", guild=GUILD)
@@ -90,10 +90,15 @@ async def cmd_cool(inter: discord.Interaction):
     await reply(inter, cool.listing, CFG, str(inter.user.id))
 
 
-@tree.command(name="입장취소", description="레이드 입장 기록과 알림 지우기", guild=GUILD)
-@app_commands.choices(레이드=RAID_CHOICES)
-async def cmd_cancel(inter: discord.Interaction, 레이드: app_commands.Choice[str]):
-    await reply(inter, cool.cancel, CFG, str(inter.user.id), 레이드.value)
+@tree.command(name="달력", description="이번 달 레이드 입장 가능 일정 달력 (나에게만 보여요)", guild=GUILD)
+async def cmd_month(inter: discord.Interaction):
+    await inter.response.defer(ephemeral=True, thinking=True)
+    try:
+        png = await work(cool.month_image, CFG)
+        await inter.followup.send(file=discord.File(io.BytesIO(png), "raid-month.png"), ephemeral=True)
+    except Exception as e:
+        logging.exception("달력 실패")
+        await inter.followup.send(f"달력을 못 만들었어요: {str(e)[:150]}", ephemeral=True)
 
 
 @tree.command(name="입장버튼", description="(운영진) 이 채널에 레이드 입장 기록 버튼판 올리기", guild=GUILD)
@@ -105,14 +110,70 @@ async def cmd_panel(inter: discord.Interaction):
     await reply(inter, post)
 
 
-async def on_cool_button(inter, cid):
-    uid = str(inter.user.id)
-    parts = cid.split(":")
-    if parts[1] == "list":
-        return await reply(inter, cool.listing, CFG, uid)
-    fn = {"in": cool.record, "snooze": cool.snooze, "stop": cool.cancel}.get(parts[1])
-    if fn and len(parts) == 3:
-        await reply(inter, fn, CFG, uid, parts[2])
+@tree.command(name="일정표", description="(운영진) 이 채널에 자동 갱신되는 주간 레이드 일정표 올리기", guild=GUILD)
+@app_commands.default_permissions(manage_guild=True)
+async def cmd_board(inter: discord.Interaction):
+    def post():
+        msg = bot.api("POST", f"/channels/{inter.channel_id}/messages",
+                      {"content": "📅 일정표 준비 중…", "allowed_mentions": {"parse": []}})
+        cool.set_board(CFG, inter.channel_id, msg["id"])
+        return "주간 일정표를 올렸어요. 고정(핀)해 주세요. 예전 일정표는 더 이상 갱신되지 않아요."
+    await reply(inter, post)
+
+
+class PickView(discord.ui.View):
+    """레이드 버튼을 누른 사람에게만 보이는 '같이 입장한 사람 고르기'."""
+
+    def __init__(self, key):
+        super().__init__(timeout=600)
+        self.key = key
+        sel = discord.ui.UserSelect(placeholder="같이 입장한 사람 고르기 (나는 자동 포함)", min_values=1, max_values=24)
+        sel.callback = self.picked
+        self.add_item(sel)
+        self.sel = sel
+
+    async def picked(self, inter):
+        ids = [str(u.id) for u in self.sel.values if not u.bot]
+        await self.done(inter, ids)
+
+    @discord.ui.button(label="나 혼자 기록", style=discord.ButtonStyle.secondary, row=1)
+    async def solo(self, inter, _button):
+        await self.done(inter, [])
+
+    async def done(self, inter, ids):
+        await inter.response.edit_message(content="기록 중…", view=None)
+        ok, note = await work(cool.record, CFG, self.key, str(inter.user.id), ids, str(inter.channel_id))
+        await inter.edit_original_response(content=note)
+
+
+class TimeModal(discord.ui.Modal, title="입장 시각 수정"):
+    at = discord.ui.TextInput(label="입장한 시각", placeholder="예: 21:30 / 어제 21:30 / 12/8 21:30 / 30분전", max_length=30)
+
+    def __init__(self, pid):
+        super().__init__()
+        self.pid = pid
+
+    async def on_submit(self, inter):
+        await reply(inter, cool.set_time, CFG, self.pid, str(inter.user.id), roles_of(inter), str(self.at.value))
+
+
+async def on_raid_button(inter, cid):
+    _, act, arg = (cid.split(":") + ["", ""])[:3]
+    uid, ch = str(inter.user.id), str(inter.channel_id)
+    if act == "pick":
+        if cool.raid(CFG, arg).get("all"):
+            return await reply(inter, cool.record, CFG, arg, uid, [], ch)
+        return await inter.response.send_message(
+            f"{cool.label(CFG, arg)} 같이 입장한 사람을 골라 주세요. 지금 시각으로 기록되고, 카드에서 시각을 고칠 수 있어요.",
+            view=PickView(arg), ephemeral=True)
+    if act == "time":
+        return await inter.response.send_modal(TimeModal(arg))
+    if act in ("sub", "unsub"):
+        return await reply(inter, cool.subscribe, CFG, arg, uid, act == "sub")
+    if act == "del":
+        return await reply(inter, cool.delete, CFG, arg, uid, roles_of(inter))
+    if act == "again":
+        return await reply(inter, cool.again, CFG, arg, uid, ch)
 
 
 @client.event
@@ -120,8 +181,8 @@ async def on_interaction(inter: discord.Interaction):
     if inter.type != discord.InteractionType.component:
         return
     cid = (inter.data or {}).get("custom_id", "")
-    if cid.startswith("cool:"):
-        return await on_cool_button(inter, cid)
+    if cid.startswith("raid:"):
+        return await on_raid_button(inter, cid)
     if not cid.startswith("dist:"):
         return
     await inter.response.defer()  # 3초 안에 응답 (화면 갱신은 바로 뒤에)

@@ -1,4 +1,4 @@
-"""레이드 입장 쿨타임 알림 테스트. 실행: python -m unittest discover -s tests"""
+"""레이드 입장 기록·일정표·알림 테스트. 실행: python -m unittest discover -s tests"""
 import os
 import sys
 import tempfile
@@ -32,95 +32,129 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(p("30분전"), self.NOW - 30 * 60000)
         self.assertEqual(p("2시간 전"), self.NOW - 2 * H)
         self.assertIsNone(p("아무거나"))
-        self.assertIsNone(p("11/20 20:00"))  # 8일 넘게 지남
+        self.assertIsNone(p("11/20 20:00"))
         self.assertIsNone(p("25:00"))
 
 
-class CoolTest(unittest.TestCase):
+class RaidTest(unittest.TestCase):
     def setUp(self):
         fd, self.state = tempfile.mkstemp()
         os.close(fd)
         os.remove(self.state)
         self.calls = []
+        self.n = 0
 
         def api(method, path, body=None, reason=None):
             self.calls.append((method, path, body))
-            if path == "/users/@me/channels":
-                if body["recipient_id"] == "closed":
-                    raise RuntimeError("POST /users/@me/channels -> 403 b'{\"code\": 50007}'")
-                return {"id": "dm" + body["recipient_id"]}
-            return {"id": "m1"}
+            self.n += 1
+            return {"id": f"m{self.n}"}
         for name, val in (("api", api), ("STATE_PATH", self.state), ("DRY", False)):
             p = mock.patch.object(bot, name, val)
             p.start()
             self.addCleanup(p.stop)
-        self.cfg = {"guild_id": "1", "cooldown": {"fallback_channel_id": "777"}}
+        self.cfg = {"guild_id": "1", "staff_role_ids": ["staff"]}
+        self.t0 = ms(2026, 12, 8, 21, 30)
 
     def tearDown(self):
         if os.path.exists(self.state):
             os.remove(self.state)
 
     def posts(self):
-        return [(p, b) for m, p, b in self.calls if m == "POST" and p.endswith("/messages")]
+        return [b for m, p, b in self.calls if m == "POST"]
 
-    def test_record_remind_once_then_chain(self):
-        t0 = ms(2026, 12, 8, 21, 30)
-        msg = cool.record(self.cfg, "5", "zakum", "", now_ms=t0)
-        self.assertIn("12/15(화) 21:30", msg)
-        self.assertEqual(cool.due(self.cfg, t0 + 167 * H), 0)
-        self.assertEqual(cool.due(self.cfg, t0 + 168 * H + 60000), 1)
-        (path, body), = self.posts()
-        self.assertEqual(path, "/channels/dm5/messages")
-        self.assertIn("자쿰", body["content"])
-        self.assertEqual(body["components"][0]["components"][0]["custom_id"], "cool:in:zakum")
-        self.assertEqual(cool.due(self.cfg, t0 + 169 * H), 0)  # 한 번만
-        self.assertIn("지금 입장 가능", cool.listing(self.cfg, "5", t0 + 169 * H))
-        # 알림의 '방금 입장함' → 다음 주 예약
-        t1 = t0 + 170 * H
-        cool.record(self.cfg, "5", "zakum", "", now_ms=t1)
-        self.assertEqual(cool.due(self.cfg, t1 + 168 * H), 1)
+    def parties(self):
+        return bot.load_state()["raid"]["parties"]
 
-    def test_snooze_and_stop(self):
-        t0 = ms(2026, 12, 8, 21, 30)
-        cool.record(self.cfg, "5", "toad", "", now_ms=t0)
-        due = t0 + 168 * H
-        cool.due(self.cfg, due)
-        cool.snooze(self.cfg, "5", "toad", now_ms=due)
-        self.assertEqual(cool.due(self.cfg, due + 30 * 60000), 0)
-        self.assertEqual(cool.due(self.cfg, due + 61 * 60000), 1)
-        cool.cancel(self.cfg, "5", "toad")
-        self.assertIn("기록된 입장이 없어요", cool.listing(self.cfg, "5"))
-
-    def test_dm_closed_falls_back_to_channel_mention(self):
-        t0 = ms(2026, 12, 8, 21, 30)
-        cool.record(self.cfg, "closed", "zakum", "", now_ms=t0)
-        cool.due(self.cfg, t0 + 168 * H)
-        (path, body), = self.posts()
-        self.assertEqual(path, "/channels/777/messages")
-        self.assertTrue(body["content"].startswith("<@closed>"))
-        self.assertEqual(body["allowed_mentions"], {"users": ["closed"]})
-
-    def test_independent_per_person_and_raid(self):
-        t0 = ms(2026, 12, 8, 21, 30)
-        cool.record(self.cfg, "5", "zakum", "", now_ms=t0)
-        cool.record(self.cfg, "5", "cwk", "", now_ms=t0 + 26 * H)
-        cool.record(self.cfg, "6", "zakum", "", now_ms=t0 + 3 * H)
-        self.assertEqual(cool.due(self.cfg, t0 + 168 * H + 1), 1)
-        self.assertEqual(cool.due(self.cfg, t0 + 171 * H + 1), 1)
-        self.assertEqual(cool.due(self.cfg, t0 + 194 * H + 1), 1)
-
-    def test_skip_stale_after_downtime(self):
-        t0 = ms(2026, 12, 8, 21, 30)
-        cool.record(self.cfg, "5", "zakum", "", now_ms=t0)
-        self.assertEqual(cool.due(self.cfg, t0 + 168 * H + 13 * H), 0)
+    def test_card_no_ping_and_optin_alert_only(self):
+        ok, note = cool.record(self.cfg, "toad", "5", ["6", "7", "5"], "CH", now=self.t0)
+        self.assertTrue(ok)
+        card = self.posts()[0]
+        self.assertEqual(card["allowed_mentions"], {"parse": []})
+        self.assertIn("12/15(화) 21:30부터", card["content"])
+        self.assertEqual(self.parties()["p1"]["members"], ["5", "6", "7"])
+        # 아무도 🔔 안 누르면 알림 메시지 없음
+        self.calls.clear()
+        self.assertEqual(cool.due(self.cfg, self.t0 + 168 * H + 1), 0)
         self.assertEqual(self.posts(), [])
 
-    def test_panel_buttons(self):
-        p = cool.panel(self.cfg)
-        ids = [b["custom_id"] for row in p["components"] for b in row["components"]]
-        self.assertEqual(ids[-1], "cool:list")
-        self.assertIn("cool:in:horntail", ids)
-        self.assertTrue(all(len(r["components"]) <= 5 for r in p["components"]))
+    def test_alert_mentions_subscribers_once(self):
+        cool.record(self.cfg, "toad", "5", ["6", "7"], "CH", now=self.t0)
+        self.assertIn("파티원만", cool.subscribe(self.cfg, "p1", "99"))
+        cool.subscribe(self.cfg, "p1", "6")
+        self.calls.clear()
+        self.assertEqual(cool.due(self.cfg, self.t0 + 168 * H - 60000), 0)
+        self.assertEqual(cool.due(self.cfg, self.t0 + 168 * H + 1), 1)
+        (msg,) = self.posts()
+        self.assertEqual(msg["allowed_mentions"], {"users": ["6"]})
+        self.assertIn("<@6>", msg["content"])
+        self.assertNotIn("<@7>", msg["content"].split("\n")[1])
+        self.assertEqual(msg["message_reference"]["message_id"], "m1")
+        self.assertEqual(cool.due(self.cfg, self.t0 + 170 * H), 0)  # 한 번만
+
+    def test_zakum_daily_different_parties(self):
+        cool.record(self.cfg, "zakum", "5", ["6"], "CH", now=self.t0)
+        cool.record(self.cfg, "zakum", "7", ["5"], "CH", now=self.t0 + 26 * H)
+        ps = self.parties()
+        self.assertEqual(cool.next_at(self.cfg, ps["p1"]), self.t0 + 24 * H)
+        self.assertEqual(cool.next_at(self.cfg, ps["p2"]), self.t0 + 50 * H)
+        # 5번은 두 파티 다 있지만 /쿨타임은 최근 입장 기준
+        self.assertIn("12/10(목) 23:30부터", cool.listing(self.cfg, "5", self.t0 + 27 * H))
+
+    def test_horntail_guild_wide(self):
+        cool.record(self.cfg, "horntail", "5", ["6"], "CH", now=self.t0)
+        p = self.parties()["p1"]
+        self.assertEqual(p["members"], "all")
+        self.assertIn("길드 전체", self.posts()[0]["content"])
+        self.assertIn("🔔", cool.subscribe(self.cfg, "p1", "anyone"))  # 누구나 구독 가능
+        self.assertIn("혼테일", cool.listing(self.cfg, "anyone", self.t0))
+
+    def test_again_keeps_members_and_subs(self):
+        cool.record(self.cfg, "cwk", "5", ["6", "7"], "CH", now=self.t0)
+        cool.subscribe(self.cfg, "p1", "6")
+        ok, _ = cool.again(self.cfg, "p1", "7", "CH", now=self.t0 + 169 * H)
+        p2 = self.parties()["p2"]
+        self.assertEqual(sorted(p2["members"]), ["5", "6", "7"])
+        self.assertEqual(p2["subs"], ["6"])
+
+    def test_edit_permissions_and_time(self):
+        cool.record(self.cfg, "toad", "5", ["6"], "CH", now=self.t0)
+        self.assertIn("만 고칠 수", cool.set_time(self.cfg, "p1", "99", [], "21:00"))
+        self.assertIn("고쳤어요", cool.set_time(self.cfg, "p1", "99", ["staff"], "어제 21:00",
+                                            now=self.t0))
+        self.assertEqual(self.parties()["p1"]["at"], ms(2026, 12, 7, 21, 0))
+        self.assertIn("만 지울 수", cool.delete(self.cfg, "p1", "99", []))
+        self.assertIn("지웠어요", cool.delete(self.cfg, "p1", "6", []))
+        self.assertEqual(self.parties(), {})
+
+    def test_weekly_board_auto_updates(self):
+        bot.save_state({"raid": {"seq": 0, "parties": {}, "board": {"ch": "B", "msg": "BM", "day": None}}})
+        cool.record(self.cfg, "zakum", "5", ["6"], "CH", now=self.t0)
+        cool.record(self.cfg, "toad", "7", [], "CH", now=self.t0)
+        edits = [b for m, p, b in self.calls if m == "PATCH" and p == "/channels/B/messages/BM"]
+        self.assertTrue(edits)
+        text = cool.weekly(self.cfg, self.parties(), self.t0)["content"]
+        self.assertIn("**수 12/9**", text)
+        self.assertIn("🔥 자쿰 21:30~ · <@5> 외 1명", text)
+        self.assertNotIn("두꺼비", text)  # 7일 뒤(12/15)는 이번 주 표 밖
+
+    def test_cleanup_and_month_events(self):
+        cool.record(self.cfg, "toad", "5", [], "CH", now=self.t0)
+        cool.record(self.cfg, "zakum", "5", [], "CH", now=self.t0)
+        ev = cool.month_events(self.cfg, self.parties(), 2026, 12)
+        toad = [e for e in ev if e[2] == "toad"]
+        self.assertEqual([e[0] for e in toad], [15, 22, 29])
+        self.assertEqual([e[3] for e in toad], [False, True, True])
+        self.assertEqual([e[0] for e in ev if e[2] == "zakum"], [9])  # 매일 레이드는 예상 안 함
+        cool.due(self.cfg, self.t0 + 168 * H + 3 * 24 * H)
+        self.assertEqual(self.parties(), {})
+
+    def test_month_image_renders(self):
+        font = "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"
+        if not os.path.exists(font):
+            self.skipTest("글꼴 없음")
+        cool.record(self.cfg, "toad", "5", [], "CH", now=self.t0)
+        png = cool.month_image(self.cfg, now=self.t0, font_path=font)
+        self.assertTrue(png.startswith(b"\x89PNG"))
 
 
 if __name__ == "__main__":
