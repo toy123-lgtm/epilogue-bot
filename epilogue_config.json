@@ -119,6 +119,13 @@
         "color": "#2f6fa1"
       },
       {
+        "key": "neotokyo",
+        "name": "네오도쿄",
+        "emoji": "🗼",
+        "hours": 168,
+        "color": "#b0457a"
+      },
+      {
         "key": "horntail",
         "name": "혼테일",
         "emoji": "🐉",

@@ -268,7 +268,7 @@ class CalcTest(unittest.TestCase):
 
 
 class HiddenRaidTest(unittest.TestCase):
-    setUp, tearDown, parties = RaidTest.setUp, RaidTest.tearDown, RaidTest.parties
+    setUp, tearDown, parties, posts = RaidTest.setUp, RaidTest.tearDown, RaidTest.parties, RaidTest.posts
     def test_horntail_hidden_but_old_records_safe(self):
         cfg = {"guild_id": "1", "staff_role_ids": ["staff"]}  # 기본값: 혼테일 숨김
         self.assertNotIn("raid:pick:horntail", str(cool.panel(cfg)))
@@ -283,4 +283,16 @@ class HiddenRaidTest(unittest.TestCase):
         self.assertIn("기록된 입장이 없어요", cool.listing(cfg, "5", self.t0))
         self.assertIn("혼테일", cool.card(cfg, "p1", parties["p1"])["content"])
         self.assertIn("내 기록만", cool.delete(cfg, "p1", "6", []))
+
+    def test_neotokyo_button_7days(self):
+        import json as _j
+        cfg = _j.load(open(os.path.join(os.path.dirname(__file__), "..", "epilogue_config.json"), encoding="utf-8"))
+        panel = cool.panel(cfg)
+        self.assertIn("raid:pick:neotokyo", str(panel))
+        self.assertIn("🗼 네오도쿄 7일", panel["content"])
+        self.assertNotIn("혼테일", panel["content"])
+        self.assertEqual(len(panel["components"]), 1)  # 버튼 5개 = 한 줄
+        ok, _ = cool.record(cfg, "neotokyo", "5", ["6"], "CH", now=self.t0)
+        self.assertTrue(ok)
+        self.assertIn("12/15(화) 21:30부터", self.posts()[0]["content"])
 

@@ -472,7 +472,7 @@ class RaidPostTest(Base):
                                                {"drop": "자쿰투구 600만\n혼목 300만 상점", "memo": "<@20> 250만, <@21> 350만"}))
         starter = self.d.msgs[(tid, tid)]["content"]
         self.assertIn("· 자쿰투구 600만 (수수료 5%) → 570만", starter)
-        self.assertIn("합계(수수료 뺀 금액): **870만** ÷ 3명", starter)
+        self.assertIn("합계(수수료 뺀 금액): **870만** ÷ 나누는 인원 3명", starter)
         self.assertIn("1인당 분배금: **290만** (자동 계산)", starter)
         self.assertIn("<@21> 350만", starter)
         self.assertEqual(sum(1 for t in self.d.threads.values() if t.get("name")), 1)
@@ -516,7 +516,7 @@ class ExtraPostTest(Base):
         self.assertTrue(th["name"].startswith("🗼 네오도쿄 "))
         body = self.d.msgs[(tid, tid)]["content"]
         self.assertIn("받을 사람: <@20> <@21>", body)
-        self.assertIn("÷ 3명", body)
+        self.assertIn("÷ 나누는 인원 3명", body)
         self.assertIn("1인당 분배금: **950만** (자동 계산)", body)
 
         bot.distribute(self.cfg)
@@ -524,6 +524,11 @@ class ExtraPostTest(Base):
         self.assertEqual(rec["author"], AUTHOR)
         self.assertIn("(0/2 완료)", self.body(tid))
 
+        # 외부인 포함 6명으로 직접 지정
+        cool.extra_edit(self.cfg, tid, AUTHOR, [], {"drop": "목걸이 3000만", "split": "6명"})
+        body = self.d.msgs[(tid, tid)]["content"]
+        self.assertIn("÷ 나누는 인원 6명 (직접 지정)", body)
+        self.assertIn("1인당 분배금: **475만** (자동 계산)", body)
         self.assertIn("만 고칠 수", cool.extra_edit(self.cfg, tid, "20", [], {"each": "1억"}))
         self.assertIn("고쳤어요", cool.extra_edit(self.cfg, tid, STAFF, ["staff"], {"drop": "목걸이 6000만"}))
         self.assertIn("1900만", self.d.msgs[(tid, tid)]["content"])
