@@ -124,7 +124,8 @@
         "emoji": "🐉",
         "hours": 168,
         "all": true,
-        "color": "#8a6d1e"
+        "color": "#8a6d1e",
+        "hidden": true
       }
     ]
   }
