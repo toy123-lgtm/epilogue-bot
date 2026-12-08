@@ -340,6 +340,11 @@ def record(cfg, key, by, members, ch, at_text=None, now=None):
     else:
         members = list(dict.fromkeys([str(by)] + [str(u) for u in members]))[:25]
     st, r = _st()
+    ch = str(ch)
+    for q in r["parties"].values():  # 파티 스레드 안(알림의 버튼 등)에서 기록하면 원래 채널에 새 스레드
+        if q.get("ch") == ch and q.get("parent"):
+            ch = q["parent"]
+            break
     dup = clash(cfg, r["parties"], key, members, at)
     if dup:
         return False, dup
@@ -349,13 +354,37 @@ def record(cfg, key, by, members, ch, at_text=None, now=None):
     r["parties"][pid] = p
     track(st, "record", [by] + ([] if members == "all" else members), key, now)
     if not bot.DRY:
-        msg = bot.api("POST", f"/channels/{ch}/messages", card(cfg, pid, p))
+        if members != "all" and conf(cfg)[0].get("private_threads", True):
+            tid = party_thread(cfg, key, at, members, ch)
+            if tid:
+                p["ch"], p["parent"] = tid, ch
+        msg = bot.api("POST", f"/channels/{p['ch']}/messages", card(cfg, pid, p))
         p["msg"] = msg["id"]
     bot.save_state(st)
     refresh_board(cfg, now=now)
     bot.log(f"레이드 기록: {key}")
-    return True, (f"{label(cfg, key)} 기록했어요. 다시 입장 가능: **{when(next_at(cfg, p))}부터**\n"
+    where = f"\n카드는 파티원만 보이는 <#{p['ch']}> 스레드에 올렸어요." if p.get("parent") else ""
+    return True, (f"{label(cfg, key)} 기록했어요. 다시 입장 가능: **{when(next_at(cfg, p))}부터**{where}\n"
                   "-# 알림이 필요하면 카드에서 🔔 알림 받기를 눌러 주세요.")
+
+
+def party_thread(cfg, key, at, members, ch):
+    """파티원만 보이는 비공개 스레드를 만들고 파티원을 넣음. 실패하면(권한 없음 등) None → 채널에 공개 카드.
+    3일 동안 조용하면 자동 보관(목록에서 숨음). 알림·카드 수정 때는 보관을 풀고 씀."""
+    try:
+        th = bot.api("POST", f"/channels/{ch}/threads", {
+            "name": f"{label(cfg, key)} {when(at)} 파티"[:100], "type": 12,
+            "invitable": False, "auto_archive_duration": 4320})
+    except RuntimeError as e:
+        bot.log(f"파티 스레드 만들기 실패 → 공개 카드 ({str(e)[:100]})")
+        return None
+    tid = th["id"]
+    for u in members:
+        try:
+            bot.api("PUT", f"/channels/{tid}/thread-members/{u}")
+        except RuntimeError as e:
+            bot.log(f"파티 스레드 멤버 추가 실패 ({str(e)[:80]})")
+    return tid
 
 
 def clash(cfg, parties, key, members, at):
@@ -381,7 +410,7 @@ def clash(cfg, parties, key, members, at):
 def _edit_card(cfg, pid, p):
     if p.get("msg") and not bot.DRY:
         try:
-            bot.api("PATCH", f"/channels/{p['ch']}/messages/{p['msg']}", card(cfg, pid, p))
+            bot.thread_call(p["ch"], "PATCH", f"/channels/{p['ch']}/messages/{p['msg']}", card(cfg, pid, p))
         except RuntimeError as e:
             bot.log(f"카드 수정 실패 ({str(e)[:80]})")
 
@@ -453,7 +482,9 @@ def delete(cfg, pid, uid, roles):
     if whole:
         if p.get("msg") and not bot.DRY:
             try:
-                bot.api("DELETE", f"/channels/{p['ch']}/messages/{p['msg']}")
+                bot.thread_call(p["ch"], "DELETE", f"/channels/{p['ch']}/messages/{p['msg']}")
+                if p.get("parent"):  # 파티 스레드는 보관 처리 (목록에서 숨김)
+                    bot.api("PATCH", f"/channels/{p['ch']}", {"archived": True})
             except RuntimeError:
                 pass
     else:
@@ -820,7 +851,7 @@ def due(cfg, now=None):
             body["message_reference"] = {"message_id": p["msg"], "fail_if_not_exists": False}
         bot.log(f"레이드 알림: {p['raid']} ({len(subs)}명)")
         if not bot.DRY:
-            bot.api("POST", f"/channels/{p['ch']}/messages", body)
+            bot.thread_call(p["ch"], "POST", f"/channels/{p['ch']}/messages", body)
         track(st, "alerts", now=now)
         sent += 1
     n = kst(now)  # 월요일 10시 이후 첫 확인 때 지난주 사용 현황을 운영진 채널에 1번
