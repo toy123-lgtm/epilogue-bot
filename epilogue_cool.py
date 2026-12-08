@@ -10,7 +10,9 @@
 - 개인 DM은 보내지 않음
 
 기록: state["raid"] = {"seq": n, "parties": {pid: {...}}, "board": {"ch", "msg", "day"}}
-  파티 = {"raid", "at"(입장 ms), "members"(유저ID 목록, 길드 전체면 "all"), "by", "subs", "ch", "msg", "sent"}
+  파티 = {"raid", "at"(입장 ms), "members"(유저ID 목록, 길드 전체면 "all"), "by", "subs", "ch", "msg", "sent",
+          "out"(길드 전체 파티에서 본인 기록을 뺀 사람)}
+- 카드의 '내 기록 빼기'는 누른 사람 기록만 빼고 다른 파티원 기록은 그대로 둠
 """
 import re
 import time
@@ -116,9 +118,20 @@ def _st():
     return st, r
 
 
+def in_party(p, uid):
+    if p["members"] == "all":
+        return uid not in p.get("out", [])
+    return uid in p["members"]
+
+
 def _who(p, cfg, short=True):
     if p["members"] == "all":
-        return "길드 전체"
+        out = p.get("out", [])
+        if not out:
+            return "길드 전체"
+        if short:
+            return f"길드 전체 (빠짐 {len(out)}명)"
+        return "길드 전체 (빠짐: " + " ".join(f"<@{u}>" for u in out) + ")"
     ms = p["members"]
     if short:
         return f"<@{ms[0]}>" + (f" 외 {len(ms) - 1}명" if len(ms) > 1 else "")
@@ -213,7 +226,7 @@ def card(cfg, pid, p):
     btns = [{"type": 2, "style": 3, "custom_id": f"raid:sub:{pid}", "label": "알림 받기", "emoji": {"name": "🔔"}},
             {"type": 2, "style": 2, "custom_id": f"raid:unsub:{pid}", "label": "그만 받기", "emoji": {"name": "🔕"}},
             {"type": 2, "style": 2, "custom_id": f"raid:time:{pid}", "label": "시각 수정", "emoji": {"name": "🕘"}},
-            {"type": 2, "style": 4, "custom_id": f"raid:del:{pid}", "label": "기록 삭제"}]
+            {"type": 2, "style": 4, "custom_id": f"raid:del:{pid}", "label": "내 기록 빼기"}]
     return {"content": body[:1990], "components": [{"type": 1, "components": btns}],
             "allowed_mentions": {"parse": []}}
 
@@ -263,7 +276,7 @@ def listing(cfg, uid, now=None):
     _, r = _st()
     latest = {}  # 레이드마다 내가 낀 가장 최근 입장
     for p in r["parties"].values():
-        if p["members"] != "all" and uid not in p["members"]:
+        if not in_party(p, uid):
             continue
         if p["raid"] not in latest or p["at"] > latest[p["raid"]]["at"]:
             latest[p["raid"]] = p
@@ -329,7 +342,7 @@ def subscribe(cfg, pid, uid, on=True):
     p = r["parties"].get(pid)
     if not p:
         return "지난 기록이라 더 이상 알림이 없어요."
-    if on and p["members"] != "all" and uid not in p["members"]:
+    if on and not in_party(p, uid):
         return "이 파티원만 알림을 받을 수 있어요."
     subs = p.setdefault("subs", [])
     if on and uid not in subs:
@@ -361,21 +374,43 @@ def set_time(cfg, pid, uid, roles, text, now=None):
 
 
 def delete(cfg, pid, uid, roles):
+    """'내 기록 빼기': 누른 사람만 파티 기록에서 빠짐. 다른 파티원 기록(쿨타임)은 그대로.
+    마지막 한 명까지 빠지면 카드도 지움. 파티원이 아닌 운영진이 누르면 잘못 만든 기록으로 보고 파티 전체를 지움."""
     st, r = _st()
     p = r["parties"].get(pid)
     if not p:
         return "이미 없는 기록이에요."
-    if not can_edit(cfg, p, uid, roles):
-        return "기록한 사람·파티원·운영진만 지울 수 있어요."
-    r["parties"].pop(pid)
+    staff = bool(set(cfg["staff_role_ids"]) & set(roles or []))
+    if in_party(p, uid):
+        if p.get("subs") and uid in p["subs"]:
+            p["subs"].remove(uid)
+        if p["members"] == "all":
+            p.setdefault("out", []).append(uid)
+            whole = False
+        else:
+            p["members"].remove(uid)
+            whole = not p["members"]
+        note = "내 기록만 뺐어요. 다른 파티원 기록은 그대로예요."
+    elif staff:
+        whole = True
+        note = "파티 전체 기록을 지웠어요. (운영진)"
+    else:
+        return "이 파티 기록에 없어요."
+    if whole:
+        r["parties"].pop(pid)
+        if p["members"] == []:
+            note = "내 기록을 뺐어요. 남은 파티원이 없어 카드도 지웠어요."
     bot.save_state(st)
-    if p.get("msg") and not bot.DRY:
-        try:
-            bot.api("DELETE", f"/channels/{p['ch']}/messages/{p['msg']}")
-        except RuntimeError:
-            pass
+    if whole:
+        if p.get("msg") and not bot.DRY:
+            try:
+                bot.api("DELETE", f"/channels/{p['ch']}/messages/{p['msg']}")
+            except RuntimeError:
+                pass
+    else:
+        _edit_card(cfg, pid, p)
     refresh_board(cfg)
-    return "기록을 지웠어요."
+    return note
 
 
 def again(cfg, pid, uid, ch, now=None):

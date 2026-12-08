@@ -122,9 +122,40 @@ class RaidTest(unittest.TestCase):
         self.assertIn("고쳤어요", cool.set_time(self.cfg, "p1", "99", ["staff"], "어제 21:00",
                                             now=self.t0))
         self.assertEqual(self.parties()["p1"]["at"], ms(2026, 12, 7, 21, 0))
-        self.assertIn("만 지울 수", cool.delete(self.cfg, "p1", "99", []))
-        self.assertIn("지웠어요", cool.delete(self.cfg, "p1", "6", []))
+        self.assertIn("기록에 없어요", cool.delete(self.cfg, "p1", "99", []))
+        self.assertIn("내 기록만", cool.delete(self.cfg, "p1", "6", []))
+        self.assertEqual(self.parties()["p1"]["members"], ["5"])
+        self.assertIn("카드도 지웠어요", cool.delete(self.cfg, "p1", "5", []))
         self.assertEqual(self.parties(), {})
+
+    def test_delete_only_my_record(self):
+        # 토벤(5)이 토이(6)를 태그해 기록 → 토이가 빼도 토벤 쿨타임은 남음
+        cool.record(self.cfg, "toad", "5", ["6"], "CH", now=self.t0)
+        cool.subscribe(self.cfg, "p1", "6")
+        cool.subscribe(self.cfg, "p1", "5")
+        self.calls.clear()
+        self.assertIn("내 기록만", cool.delete(self.cfg, "p1", "6", ["staff"]))
+        p = self.parties()["p1"]
+        self.assertEqual(p["members"], ["5"])
+        self.assertEqual(p["subs"], ["5"])
+        self.assertFalse([1 for m, path, b in self.calls if m == "DELETE"])  # 카드는 남고 고쳐짐
+        self.assertTrue([1 for m, path, b in self.calls if m == "PATCH" and path.endswith("/m1")])
+        self.assertIn("두꺼비", cool.listing(self.cfg, "5", self.t0))
+        self.assertIn("기록된 입장이 없어요", cool.listing(self.cfg, "6", self.t0))
+        self.assertIn("파티원만", cool.subscribe(self.cfg, "p1", "6"))
+        # 파티원이 아닌 운영진은 잘못된 기록을 통째로 지울 수 있음
+        self.assertIn("파티 전체", cool.delete(self.cfg, "p1", "99", ["staff"]))
+        self.assertEqual(self.parties(), {})
+
+    def test_horntail_delete_only_me(self):
+        cool.record(self.cfg, "horntail", "5", [], "CH", now=self.t0)
+        self.assertIn("내 기록만", cool.delete(self.cfg, "p1", "6", []))
+        p = self.parties()["p1"]
+        self.assertEqual(p["out"], ["6"])
+        self.assertIn("기록된 입장이 없어요", cool.listing(self.cfg, "6", self.t0))
+        self.assertIn("혼테일", cool.listing(self.cfg, "5", self.t0))
+        self.assertIn("빠짐: <@6>", cool.card(self.cfg, "p1", p)["content"])
+        self.assertIn("기록에 없어요", cool.delete(self.cfg, "p1", "6", []))
 
     def test_weekly_board_auto_updates(self):
         bot.save_state({"raid": {"seq": 0, "parties": {}, "board": {"ch": "B", "msg": "BM", "day": None}}})
