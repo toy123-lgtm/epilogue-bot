@@ -54,7 +54,8 @@ class RaidTest(unittest.TestCase):
             self.addCleanup(p.stop)
         # 길드 전체(all) 레이드 동작 시험용으로 혼테일을 보이게 둠 (실제 기본값은 숨김)
         self.cfg = {"guild_id": "1", "staff_role_ids": ["staff"],
-                    "cooldown": {"raids": [dict(r, hidden=False) for r in cool.DEFAULT_RAIDS]}}
+                    "cooldown": {"raids": [dict(r, hidden=False) for r in cool.DEFAULT_RAIDS],
+                                 "private_threads": False}}  # 공개 카드 방식 시험 (스레드 방식은 PartyThreadTest)
         self.t0 = ms(2026, 12, 8, 21, 30)
 
     def tearDown(self):
@@ -62,7 +63,7 @@ class RaidTest(unittest.TestCase):
             os.remove(self.state)
 
     def posts(self):
-        return [b for m, p, b in self.calls if m == "POST"]
+        return [b for m, p, b in self.calls if m == "POST" and p.endswith("/messages")]
 
     def parties(self):
         return bot.load_state()["raid"]["parties"]
@@ -295,4 +296,59 @@ class HiddenRaidTest(unittest.TestCase):
         ok, _ = cool.record(cfg, "neotokyo", "5", ["6"], "CH", now=self.t0)
         self.assertTrue(ok)
         self.assertIn("12/15(화) 21:30부터", self.posts()[0]["content"])
+
+
+class PartyThreadTest(unittest.TestCase):
+    """기본값: 입장 카드는 파티원만 보이는 비공개 스레드에."""
+    setUp, tearDown, parties, posts = RaidTest.setUp, RaidTest.tearDown, RaidTest.parties, RaidTest.posts
+
+    def test_card_in_private_thread_with_members(self):
+        cfg = {"guild_id": "G", "staff_role_ids": ["staff"]}
+        ok, note = cool.record(cfg, "zakum", "5", ["6", "7"], "CH", now=self.t0)
+        self.assertTrue(ok)
+        m, path, body = self.calls[0]
+        self.assertEqual((m, path), ("POST", "/channels/CH/threads"))
+        self.assertEqual(body["type"], 12)  # 비공개 스레드
+        self.assertFalse(body["invitable"])
+        self.assertNotIn("<@", body["name"])  # 스레드 이름에 이름 없음
+        added = sorted(path.rsplit("/", 1)[1] for m, path, b in self.calls if "/thread-members/" in path)
+        self.assertEqual(added, ["5", "6", "7"])
+        p = self.parties()["p1"]
+        self.assertEqual((p["ch"], p["parent"]), ("m1", "CH"))
+        self.assertIn(("POST", "/channels/m1/messages"), [(m, pa) for m, pa, b in self.calls])
+        self.assertIn("<#m1>", note)
+        # 🔔 알림은 스레드 안에 카드 답글로
+        cool.subscribe(cfg, "p1", "6")
+        self.calls.clear()
+        cool.due(cfg, self.t0 + 24 * H + 1)
+        alert = [(pa, b) for m, pa, b in self.calls if m == "POST"]
+        self.assertEqual(alert[0][0], "/channels/m1/messages")
+        self.assertEqual(alert[0][1]["allowed_mentions"], {"users": ["6"]})
+        # 알림의 '같은 파티로 입장 기록'(스레드 안)은 원래 채널에 새 스레드
+        self.calls.clear()
+        ok, _ = cool.again(cfg, "p1", "5", "m1", now=self.t0 + 24 * H + 60000)
+        self.assertTrue(ok)
+        self.assertEqual(self.calls[0][1], "/channels/CH/threads")
+
+    def test_falls_back_to_public_card(self):
+        cfg = {"guild_id": "G", "staff_role_ids": ["staff"]}
+        real = bot.api
+
+        def no_threads(method, path, body=None, reason=None):
+            if path.endswith("/threads"):
+                raise RuntimeError("POST -> 403 Missing Permissions")
+            return real(method, path, body, reason)
+        with mock.patch.object(bot, "api", no_threads):
+            ok, _ = cool.record(cfg, "toad", "5", ["6"], "CH", now=self.t0)
+        self.assertTrue(ok)
+        p = self.parties()["p1"]
+        self.assertEqual(p["ch"], "CH")
+        self.assertNotIn("parent", p)
+
+    def test_staff_delete_archives_thread(self):
+        cfg = {"guild_id": "G", "staff_role_ids": ["staff"]}
+        cool.record(cfg, "toad", "5", ["6"], "CH", now=self.t0)
+        self.calls.clear()
+        cool.delete(cfg, "p1", "99", ["staff"])
+        self.assertIn(("PATCH", "/channels/m1", {"archived": True}), self.calls)
 
