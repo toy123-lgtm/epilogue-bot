@@ -247,7 +247,7 @@ class DrawPickView(discord.ui.View):
     def __init__(self, item, count):
         super().__init__(timeout=600)
         self.item, self.count = item, count
-        self.sel = discord.ui.UserSelect(placeholder="추첨 대상 고르기", min_values=2, max_values=25)
+        self.sel = discord.ui.UserSelect(placeholder="대상 고르기", min_values=2, max_values=25)
         self.sel.callback = self.done
         self.add_item(self.sel)
 
