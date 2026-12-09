@@ -265,8 +265,9 @@ if hasattr(discord.ui, "Label"):  # discord.py 2.6+: 한 팝업에 아이템·�
     class DrawFormModal(discord.ui.Modal, title="아이템 추첨"):
         item = discord.ui.TextInput(label="추첨할 아이템", placeholder="예: 자쿰투구, 혼목", max_length=60)
         count = discord.ui.TextInput(label="당첨 인원 (비우면 1명)", placeholder="예: 1", required=False, max_length=3)
-        who = discord.ui.Label(text="추첨 대상 (이름을 검색해 고르세요)",
-                               component=discord.ui.UserSelect(min_values=2, max_values=25, required=True))
+        who = discord.ui.Label(text="추첨 대상 (2명 이상)", description="이름을 검색해서 고르세요. 최대 25명",
+                               component=discord.ui.UserSelect(placeholder="이름 검색해서 고르기", min_values=2,
+                                                               max_values=25, required=True))
 
         async def on_submit(self, inter):
             ids = [str(u.id) for u in self.who.component.values if not u.bot]
