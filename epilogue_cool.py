@@ -236,11 +236,13 @@ def card(cfg, pid, p):
             {"type": 2, "style": 2, "custom_id": f"raid:unsub:{pid}", "label": "그만 받기", "emoji": {"name": "🔕"}},
             {"type": 2, "style": 2, "custom_id": f"raid:time:{pid}", "label": "시각 수정", "emoji": {"name": "🕘"}},
             {"type": 2, "style": 4, "custom_id": f"raid:del:{pid}", "label": "내 기록 빼기"}]
+    rows = [{"type": 1, "components": btns}]
     if p["members"] != "all":
         btns.insert(2, {"type": 2, "style": 1, "custom_id": f"raid:post:{pid}", "label": "분배글 고치기" if p.get("post") else "분배글 만들기",
                         "emoji": {"name": "📝"}})
-    return {"content": body[:1990], "components": [{"type": 1, "components": btns}],
-            "allowed_mentions": {"parse": []}}
+        rows.append({"type": 1, "components": [  # 한 줄에 버튼 5개까지라 둘째 줄
+            {"type": 2, "style": 2, "custom_id": f"raid:draw:{pid}", "label": "아이템 추첨", "emoji": {"name": "🎲"}}]})
+    return {"content": body[:1990], "components": rows, "allowed_mentions": {"parse": []}}
 
 
 def weekly(cfg, parties, now=None, uid=None):
@@ -578,6 +580,88 @@ def _remove_card(p):
             bot.api("PATCH", f"/channels/{p['ch']}", {"archived": True})
     except RuntimeError:
         pass
+
+
+# ---------- 아이템 추첨 ----------
+# 나누기 어려운 드랍템(장비 1개 등)을 같이 간 사람 중 무작위로 1명(또는 n명)에게.
+# 결과는 그 자리(파티 스레드 / 명령을 쓴 채널)에 모두 보이게 올려 공정성을 확인할 수 있게 하고, 멘션 알림은 보내지 않음.
+
+DRAW_MAX = 25
+
+
+def pick(pool, n, rng=None):
+    """pool에서 겹치지 않게 n명. 운영체제 난수(SystemRandom)라 시각·순서로 결과를 맞힐 수 없음."""
+    import random
+    return (rng or random.SystemRandom()).sample(list(pool), min(n, len(pool)))
+
+
+def parse_count(text):
+    """당첨 인원 입력. 비우면 1. 숫자가 아니거나 1보다 작으면 None."""
+    s = re.sub(r"[^\d]", "", text or "")
+    if not (text or "").strip():
+        return 1
+    return int(s) if s and int(s) >= 1 else None
+
+
+def draw_text(item, pool, winners, by, now):
+    names = lambda us: " ".join(f"<@{u}>" for u in us)  # noqa: E731
+    return (f"🎲 **{item}** 추첨 결과\n"
+            f"당첨: {names(winners)}\n"
+            f"-# 대상 {len(pool)}명: {names(pool)} · 뽑은 사람 <@{by}> · {when(now)}")[:1990]
+
+
+def _draw_check(item, pool, n):
+    item = re.sub(r"\s+", " ", (item or "").strip())[:60]
+    if not item:
+        return None, None, "무엇을 추첨할지 아이템 이름을 적어 주세요."
+    if n is None:
+        return None, None, "당첨 인원은 1 이상의 숫자로 적어 주세요."
+    if len(pool) < 2:
+        return None, None, "추첨하려면 대상이 2명 이상이어야 해요."
+    if n >= len(pool):
+        return None, None, f"대상이 {len(pool)}명이라 당첨 인원은 {len(pool) - 1}명까지 정할 수 있어요."
+    return item, n, None
+
+
+def draw(cfg, pid, uid, roles, item, count_text, now=None, rng=None):
+    """입장 카드의 [🎲 아이템 추첨]. 대상 = 지금 파티원('내 기록 빼기'로 빠진 사람 제외). 결과는 파티 스레드에 게시."""
+    now = now or now_ms()
+    st, r = _st()
+    p = r["parties"].get(pid)
+    if not p:
+        return "이미 없는 기록이에요."
+    if p["members"] == "all":
+        return "길드 전체 기록에서는 추첨할 수 없어요. `/추첨`으로 대상을 골라 주세요."
+    if not can_edit(cfg, p, uid, roles):
+        return "이 파티원이나 운영진만 추첨할 수 있어요."
+    pool = list(p["members"])
+    item, n, err = _draw_check(item, pool, parse_count(count_text))
+    if err:
+        return err
+    winners = pick(pool, n, rng)
+    if not bot.DRY:  # 게시가 실패하면 기록도 남기지 않음 (안 보이는 결과가 남지 않게)
+        bot.thread_call(p["ch"], "POST", f"/channels/{p['ch']}/messages",
+                        {"content": draw_text(item, pool, winners, uid, now), "allowed_mentions": {"parse": []}})
+    p.setdefault("draws", []).append({"item": item, "pool": pool, "win": winners, "by": uid, "at": now})
+    p["draws"] = p["draws"][-20:]
+    bot.save_state(st)
+    bot.log(f"아이템 추첨: {pid}")
+    return f"추첨했어요. 결과는 <#{p['ch']}>에 모두 보이게 올렸어요."
+
+
+def draw_free(cfg, ch, uid, members, item, count_text, now=None, rng=None):
+    """/추첨: 입장 기록 없이 대상을 직접 골라 추첨(길드대항전·혼테일 등). 결과는 명령을 쓴 채널에 게시."""
+    now = now or now_ms()
+    pool = list(dict.fromkeys(str(u) for u in members))[:DRAW_MAX]
+    item, n, err = _draw_check(item, pool, parse_count(count_text))
+    if err:
+        return err
+    winners = pick(pool, n, rng)
+    if not bot.DRY:
+        bot.thread_call(str(ch), "POST", f"/channels/{ch}/messages",
+                        {"content": draw_text(item, pool, winners, uid, now), "allowed_mentions": {"parse": []}})
+    bot.log("아이템 추첨(/추첨)")
+    return "추첨했어요. 결과는 이 채널에 모두 보이게 올렸어요."
 
 
 # ---------- 분배금 포럼 글 ----------

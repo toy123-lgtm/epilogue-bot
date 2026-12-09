@@ -411,3 +411,73 @@ class PartyThreadTest(unittest.TestCase):
         self.assertIn(("DELETE", "/channels/CH/messages/m1", None), self.calls)
         self.assertEqual(cool.migrate_private(cfg), 0)  # 두 번째는 할 일 없음
 
+
+class DrawTest(unittest.TestCase):
+    """아이템 추첨: 대상은 지금 파티원, 결과는 모두 보이게(멘션 알림 없음), 기록은 파티에 남김."""
+    setUp, tearDown, posts, parties = RaidTest.setUp, RaidTest.tearDown, RaidTest.posts, RaidTest.parties
+
+    def test_draw_from_party(self):
+        import random
+        cool.record(self.cfg, "toad", "5", ["6", "7"], "CH", now=self.t0)
+        self.calls.clear()
+        note = cool.draw(self.cfg, "p1", "6", [], "자쿰투구", "", now=self.t0, rng=random.Random(1))
+        self.assertIn("추첨했어요", note)
+        msg = self.posts()[0]
+        self.assertEqual(msg["allowed_mentions"], {"parse": []})
+        self.assertIn("🎲 **자쿰투구** 추첨 결과", msg["content"])
+        d = self.parties()["p1"]["draws"][0]
+        self.assertEqual(d["pool"], ["5", "6", "7"])
+        self.assertEqual(len(d["win"]), 1)
+        self.assertIn(d["win"][0], d["pool"])
+        self.assertIn(f"당첨: <@{d['win'][0]}>", msg["content"])
+
+    def test_left_member_not_in_pool(self):
+        import random
+        cool.record(self.cfg, "toad", "5", ["6", "7"], "CH", now=self.t0)
+        cool.delete(self.cfg, "p1", "7", [])
+        cool.draw(self.cfg, "p1", "5", [], "혼목", "", now=self.t0, rng=random.Random(1))
+        self.assertEqual(self.parties()["p1"]["draws"][0]["pool"], ["5", "6"])
+
+    def test_who_can_draw(self):
+        cool.record(self.cfg, "toad", "5", ["6"], "CH", now=self.t0)
+        self.assertIn("파티원이나 운영진만", cool.draw(self.cfg, "p1", "9", [], "투구", ""))
+        self.assertIn("추첨했어요", cool.draw(self.cfg, "p1", "9", ["staff"], "투구", ""))
+
+    def test_input_checks(self):
+        cool.record(self.cfg, "toad", "5", ["6", "7"], "CH", now=self.t0)
+        self.calls.clear()
+        self.assertIn("아이템 이름", cool.draw(self.cfg, "p1", "5", [], "  ", ""))
+        self.assertIn("1 이상의 숫자", cool.draw(self.cfg, "p1", "5", [], "투구", "0"))
+        self.assertIn("2명까지", cool.draw(self.cfg, "p1", "5", [], "투구", "3"))
+        self.assertEqual(self.posts(), [])
+        self.assertNotIn("draws", self.parties()["p1"])
+        cool.record(self.cfg, "malay", "8", [], "CH", now=self.t0)  # 혼자 기록
+        self.assertIn("2명 이상", cool.draw(self.cfg, "p2", "8", [], "투구", ""))
+
+    def test_many_winners_distinct(self):
+        import random
+        cool.record(self.cfg, "toad", "1", ["2", "3", "4", "5"], "CH", now=self.t0)
+        cool.draw(self.cfg, "p1", "1", [], "주문서", "3명", now=self.t0, rng=random.Random(7))
+        win = self.parties()["p1"]["draws"][0]["win"]
+        self.assertEqual(len(set(win)), 3)
+
+    def test_card_has_draw_button_only_for_party(self):
+        cool.record(self.cfg, "toad", "5", ["6"], "CH", now=self.t0)
+        ids = [b["custom_id"] for row in self.posts()[0]["components"] for b in row["components"]]
+        self.assertIn("raid:draw:p1", ids)
+        self.calls.clear()
+        cool.record(self.cfg, "horntail", "5", [], "CH", now=self.t0)
+        ids = [b["custom_id"] for row in self.posts()[0]["components"] for b in row["components"]]
+        self.assertNotIn("raid:draw:p2", ids)
+        self.assertIn("/추첨", cool.draw(self.cfg, "p2", "5", [], "투구", ""))
+
+    def test_free_draw(self):
+        import random
+        note = cool.draw_free(self.cfg, "CH2", "5", ["6", "7", "6"], "혼테일 목걸이", "", now=self.t0,
+                              rng=random.Random(3))
+        self.assertIn("이 채널에", note)
+        msg = self.posts()[0]
+        self.assertIn("대상 2명", msg["content"])
+        self.assertEqual(msg["allowed_mentions"], {"parse": []})
+        self.assertIn("2명 이상", cool.draw_free(self.cfg, "CH2", "5", ["6"], "투구", ""))
+
