@@ -266,7 +266,7 @@ if hasattr(discord.ui, "Label"):  # discord.py 2.6+: 한 팝업에 아이템·�
         item = discord.ui.TextInput(label="추첨할 아이템", placeholder="예: 자쿰투구, 혼목", max_length=60)
         count = discord.ui.TextInput(label="당첨 인원 (비우면 1명)", placeholder="예: 1", required=False, max_length=3)
         # 디스코드 사람 검색창은 한글 마지막 글자가 겹치는 문제(표웅식식)가 있어, 글자 칸으로도 받음 (일반 글자 칸은 정상)
-        names = discord.ui.TextInput(label="대상 이름 (쉼표로 구분)", placeholder="예: 표웅, 또추, 토벤  (앞 글자만 써도 돼요)",
+        names = discord.ui.TextInput(label="대상 이름 (띄어쓰기로 구분)", placeholder="예: 웅식 추링 토벤  (이름 일부만 써도 돼요)",
                                      required=False, max_length=500)
         who = discord.ui.Label(text="또는 검색해서 고르기", description="위 이름 칸과 합쳐서 추첨해요. 둘 중 하나만 써도 돼요",
                                component=discord.ui.UserSelect(placeholder="이름 검색해서 고르기", min_values=0,

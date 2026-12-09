@@ -264,6 +264,9 @@ class DrawMatchNamesTest(unittest.TestCase):
     def test_prefix_and_full(self):
         self.assertEqual(cool.match_names(self.MS, "표웅, 또추, 토벤이국룰"), (["1", "2", "3"], []))
 
+    def test_middle_part_and_spaces(self):
+        self.assertEqual(cool.match_names(self.MS, "웅식 추링  토벤,보마"), (["1", "2", "3"], []))
+
     def test_exact_nick_wins_over_partial(self):
         ms = self.MS + [{"id": "5", "bot": False, "nick": "표웅식이/비숍/150", "username": "e"}]
         self.assertEqual(cool.match_names(ms, "표웅식")[0], ["1"])

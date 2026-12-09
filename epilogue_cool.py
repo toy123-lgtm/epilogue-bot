@@ -612,7 +612,7 @@ def draw_text(item, pool, winners, by, now):
 
 
 def match_names(members, text):
-    """/추첨 이름 칸: 쉼표·줄바꿈으로 나눈 이름을 서버 멤버와 맞춤 (봇 제외, 대소문자·띄어쓰기 무시).
+    """/추첨 이름 칸: 띄어쓰기·쉼표로 나눈 이름을 서버 멤버와 맞춤 (봇 제외, 대소문자·띄어쓰기 무시).
     서버 닉 '표웅식/나로/18N'의 앞부분(닉)이 같으면 그 사람, 아니면 닉·표시이름·계정명 안에 들어 있는 사람.
     (사람 ID 목록, 안내할 문제 목록)"""
     norm = lambda x: re.sub(r"\s+", "", (x or "")).lower()  # noqa: E731
@@ -625,7 +625,7 @@ def match_names(members, text):
         people.append((str(m["id"]), m.get("nick") or m.get("global_name") or m.get("username") or str(m["id"]),
                        short, [norm(n) for n in names if n]))
     ids, problems = [], []
-    for tok in dict.fromkeys(norm(t) for t in re.split(r"[,\n]+", text or "")):
+    for tok in dict.fromkeys(norm(t) for t in re.split(r"[,\s]+", text or "")):
         if not tok:
             continue
         hit = [p for p in people if tok in p[2]] or [p for p in people if any(tok in n for n in p[3])]
