@@ -241,6 +241,21 @@ class DrawModal(discord.ui.Modal, title="아이템 추첨"):
         await self.submit(inter, str(self.item.value or ""), str(self.count.value or ""))
 
 
+class DrawPickView(discord.ui.View):
+    """/추첨에서 대상·역할을 안 적었을 때: 사람 고르기 → 바로 추첨. 아이템·인원은 이 화면이 들고 있음(10분)."""
+
+    def __init__(self, item, count):
+        super().__init__(timeout=600)
+        self.item, self.count = item, count
+        self.sel = discord.ui.UserSelect(placeholder="추첨 대상 고르기", min_values=2, max_values=25)
+        self.sel.callback = self.done
+        self.add_item(self.sel)
+
+    async def done(self, inter):
+        ids = [str(u.id) for u in self.sel.values if not u.bot]
+        await reply(inter, cool.draw_free, CFG, str(inter.channel_id), str(inter.user.id), ids, self.item, str(self.count))
+
+
 _members = {"at": 0.0, "list": []}
 MEMBERS_TTL = 300
 
@@ -291,10 +306,11 @@ async def draw_target_complete(inter: discord.Interaction, current: str):
 @app_commands.autocomplete(대상=draw_target_complete)
 async def cmd_draw(inter: discord.Interaction, 아이템: str, 인원: app_commands.Range[int, 1, 50] = 1,
                    대상: str | None = None, 역할: discord.Role | None = None):
+    if not 대상 and not 역할:  # 대상을 안 적었으면 예전처럼 사람 선택 메뉴를 띄움 (고르면 바로 추첨)
+        return await inter.response.send_message("추첨 대상을 골라 주세요. 고르면 바로 추첨해요.",
+                                                 view=DrawPickView(아이템, 인원), ephemeral=True)
     await inter.response.defer(ephemeral=True, thinking=True)  # 멤버 조회가 느려도 3초 제한에 안 걸리게 먼저 응답
     try:
-        if not 대상 and not 역할:
-            return await safe_send(inter, "대상(사람)이나 역할 중 하나는 골라 주세요.")
         members = await asyncio.wait_for(get_members(inter.guild), 30)
         ids, problems = cool.resolve_members(members, 대상 or "")
         if 역할:
