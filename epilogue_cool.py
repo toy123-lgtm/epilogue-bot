@@ -611,6 +611,33 @@ def draw_text(item, pool, winners, by, now):
             f"-# {who} · 뽑은 사람 <@{by}> · {when(now)}")[:1990]
 
 
+def match_names(members, text):
+    """/추첨 이름 칸: 쉼표·줄바꿈으로 나눈 이름을 서버 멤버와 맞춤 (봇 제외, 대소문자·띄어쓰기 무시).
+    서버 닉 '표웅식/나로/18N'의 앞부분(닉)이 같으면 그 사람, 아니면 닉·표시이름·계정명 안에 들어 있는 사람.
+    (사람 ID 목록, 안내할 문제 목록)"""
+    norm = lambda x: re.sub(r"\s+", "", (x or "")).lower()  # noqa: E731
+    people = []
+    for m in members:
+        if m.get("bot"):
+            continue
+        names = [m.get("nick"), m.get("global_name"), m.get("username")]
+        short = [norm(n.split("/")[0]) for n in names if n]
+        people.append((str(m["id"]), m.get("nick") or m.get("global_name") or m.get("username") or str(m["id"]),
+                       short, [norm(n) for n in names if n]))
+    ids, problems = [], []
+    for tok in dict.fromkeys(norm(t) for t in re.split(r"[,\n]+", text or "")):
+        if not tok:
+            continue
+        hit = [p for p in people if tok in p[2]] or [p for p in people if any(tok in n for n in p[3])]
+        if not hit:
+            problems.append(f"· '{tok}': 서버에서 못 찾았어요")
+        elif len(hit) > 1:
+            problems.append(f"· '{tok}': {len(hit)}명이 해당돼요 ({', '.join(p[1] for p in hit[:5])}) 조금 더 적어 주세요")
+        else:
+            ids.append(hit[0][0])
+    return list(dict.fromkeys(ids)), problems
+
+
 def _draw_check(item, pool, n):
     item = re.sub(r"\s+", " ", (item or "").strip())[:60]
     if not item:

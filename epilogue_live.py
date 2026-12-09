@@ -261,16 +261,33 @@ class DrawPickView(discord.ui.View):
         await reply(inter, cool.draw_free, CFG, ch, str(inter.user.id), ids, self.item, str(self.count))
 
 
-if hasattr(discord.ui, "Label"):  # discord.py 2.6+: 한 팝업에 아이템·인원·대상 검색을 같이 (낮은 버전이면 아래 메뉴 방식으로 대신함)
+if hasattr(discord.ui, "Label"):  # discord.py 2.6+: 한 팝업에 아이템·인원·대상을 같이 (낮은 버전이면 아래 메뉴 방식으로 대신함)
     class DrawFormModal(discord.ui.Modal, title="아이템 추첨"):
         item = discord.ui.TextInput(label="추첨할 아이템", placeholder="예: 자쿰투구, 혼목", max_length=60)
         count = discord.ui.TextInput(label="당첨 인원 (비우면 1명)", placeholder="예: 1", required=False, max_length=3)
-        who = discord.ui.Label(text="추첨 대상 (2명 이상)", description="이름을 검색해서 고르세요. 최대 25명",
-                               component=discord.ui.UserSelect(placeholder="이름 검색해서 고르기", min_values=2,
-                                                               max_values=25, required=True))
+        # 디스코드 사람 검색창은 한글 마지막 글자가 겹치는 문제(표웅식식)가 있어, 글자 칸으로도 받음 (일반 글자 칸은 정상)
+        names = discord.ui.TextInput(label="대상 이름 (쉼표로 구분)", placeholder="예: 표웅, 또추, 토벤  (앞 글자만 써도 돼요)",
+                                     required=False, max_length=500)
+        who = discord.ui.Label(text="또는 검색해서 고르기", description="위 이름 칸과 합쳐서 추첨해요. 둘 중 하나만 써도 돼요",
+                               component=discord.ui.UserSelect(placeholder="이름 검색해서 고르기", min_values=0,
+                                                               max_values=25, required=False))
 
         async def on_submit(self, inter):
             ids = [str(u.id) for u in self.who.component.values if not u.bot]
+            text = str(self.names.value or "").strip()
+            if text:
+                await inter.response.defer(ephemeral=True, thinking=True)  # 멤버 조회 전에 3초 제한 피하기
+                try:
+                    found, problems = cool.match_names(await asyncio.wait_for(fetch_all_members(inter.guild), 30), text)
+                except discord.Forbidden:
+                    return await safe_send(inter, "봇이 서버 멤버 목록을 볼 권한이 없어 이름 칸을 못 읽었어요. "
+                                                  "검색 칸으로 골라 주시거나, 개발자 포털에서 SERVER MEMBERS INTENT를 켜 주세요.")
+                except Exception as e:
+                    logging.exception("추첨 이름 조회 실패")
+                    return await safe_send(inter, f"이름을 확인하지 못했어요: {str(e)[:120]}")
+                if problems:
+                    return await safe_send(inter, "이름을 확인해 주세요.\n" + "\n".join(problems))
+                ids = list(dict.fromkeys(ids + found))
             await reply(inter, cool.draw_free, CFG, str(inter.channel_id), str(inter.user.id), ids,
                         str(self.item.value or ""), str(self.count.value or ""))
 else:
@@ -278,14 +295,15 @@ else:
 
 
 async def fetch_all_members(guild):
-    """서버 멤버 전체를 REST로 가져옴 (인텐트 없이도 discord.py 검사에 안 걸리게 직접 호출). 역할 추첨 전용.
-    [{id, bot, roles}]. 개발자 포털 SERVER MEMBERS INTENT가 꺼져 있으면 Forbidden."""
+    """서버 멤버 전체를 REST로 가져옴 (인텐트 없이도 discord.py 검사에 안 걸리게 직접 호출). 역할 추첨·이름 칸용.
+    [{id, bot, roles, nick, global_name, username}]. 개발자 포털 SERVER MEMBERS INTENT가 꺼져 있으면 Forbidden."""
     out, after = [], 0
     while True:
         page = await client.http.get_members(guild.id, 1000, after or None)
         for m in page:
             u = m["user"]
-            out.append({"id": u["id"], "bot": bool(u.get("bot")), "roles": [str(r) for r in m.get("roles", [])]})
+            out.append({"id": u["id"], "bot": bool(u.get("bot")), "roles": [str(r) for r in m.get("roles", [])],
+                        "nick": m.get("nick"), "global_name": u.get("global_name"), "username": u.get("username")})
         if len(page) < 1000:
             return out
         after = int(page[-1]["user"]["id"])
