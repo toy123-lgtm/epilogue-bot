@@ -611,56 +611,6 @@ def draw_text(item, pool, winners, by, now):
             f"-# {who} · 뽑은 사람 <@{by}> · {when(now)}")[:1990]
 
 
-def member_label(m):
-    """서버에서 보이는 이름: 서버 닉 > 표시이름 > 계정명."""
-    return m.get("nick") or m.get("global_name") or m.get("username") or str(m["id"])
-
-
-def suggest_members(members, text, limit=25):
-    """/추첨 대상 자동완성. 쉼표로 이어 쓰는 입력의 마지막 조각으로 후보를 찾고, 이미 쓴 사람은 뺌.
-    [(보여줄 이름, 입력창에 들어갈 전체 값)]. 값은 디스코드 한도(100자)에 맞춤."""
-    text = text or ""
-    head, _, tail = text.rpartition(",")
-    prefix = head.strip() + ", " if head.strip() else ""
-    done = {t.strip().lower() for t in head.split(",") if t.strip()}
-    q = tail.strip().lower()
-    out = []
-    for m in members:
-        if m.get("bot"):
-            continue
-        label = member_label(m)
-        if label.lower() in done or (q and q not in label.lower()):
-            continue
-        val = prefix + label
-        if len(val) <= 100:
-            out.append((label[:100], val))
-        if len(out) >= limit:
-            break
-    return out
-
-
-def resolve_members(members, text):
-    """/추첨 대상 입력(쉼표로 구분한 이름 또는 <@ID>) → (사람 ID 목록, 안내할 문제 목록). 봇은 제외."""
-    humans = [m for m in members if not m.get("bot")]
-    ids, problems = [], []
-    for tok in (t.strip() for t in (text or "").split(",")):
-        if not tok:
-            continue
-        mm = re.fullmatch(r"<@!?(\d+)>", tok)
-        if mm:
-            hit = [m for m in humans if str(m["id"]) == mm.group(1)]
-        else:
-            low = tok.lower()
-            hit = [m for m in humans if low in {n.lower() for n in (m.get("nick"), m.get("global_name"), m.get("username")) if n}]
-        if not hit:
-            problems.append(f"'{tok}' 님을 못 찾았어요")
-        elif len(hit) > 1:
-            problems.append(f"'{tok}'은(는) 이름이 같은 사람이 {len(hit)}명이에요")
-        else:
-            ids.append(str(hit[0]["id"]))
-    return list(dict.fromkeys(ids)), problems
-
-
 def _draw_check(item, pool, n):
     item = re.sub(r"\s+", " ", (item or "").strip())[:60]
     if not item:
