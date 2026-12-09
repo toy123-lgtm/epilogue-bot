@@ -596,14 +596,34 @@ def pick(pool, n, rng=None):
 
 
 def parse_msg_id(text):
-    """/랜덤추첨 메시지 칸: 링크면 마지막 숫자, ID면 그대로. 못 찾으면 None."""
+    """/뽑기 메시지 칸: 링크면 마지막 숫자, ID면 그대로. 못 찾으면 None."""
     m = re.search(r"(\d+)\s*$", (text or "").strip())
     return int(m.group(1)) if m else None
 
 
 def parse_names(text):
-    """/랜덤추첨 명단 칸: 쉼표·띄어쓰기로 나눠 중복 제거(순서 유지)."""
+    """/뽑기 명단 칸: 쉼표·띄어쓰기로 나눠 중복 제거(순서 유지)."""
     return list(dict.fromkeys(t for t in re.split(r"[,\s]+", (text or "").strip()) if t))
+
+
+def filter_bot_names(tokens, members):
+    """명단 칸 후보에서 봇 제거. tokens는 parse_names 결과, members는 [{id, bot, names:[...]}].
+    <@id> 멘션은 id로, 그냥 이름은 닉·표시이름·계정명(대소문자 무시)으로 찾아 봇이면 뺌. (남은 후보, 뺀 개수)"""
+    bots_id = {str(m["id"]) for m in members if m.get("bot")}
+    bots_nm = {n.lower() for m in members if m.get("bot") for n in m.get("names", []) if n}
+    humans_nm = {n.lower() for m in members if not m.get("bot") for n in m.get("names", []) if n}
+    out = []
+    for t in tokens:
+        mt = re.fullmatch(r"<@!?(\d+)>", t)
+        if mt:
+            if mt.group(1) in bots_id:
+                continue
+        else:
+            nm = t.lstrip("@").lower()
+            if nm in bots_nm and nm not in humans_nm:
+                continue
+        out.append(t)
+    return out, len(tokens) - len(out)
 
 
 def parse_count(text):
