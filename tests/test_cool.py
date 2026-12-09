@@ -256,6 +256,13 @@ class RandomDrawHelperTest(unittest.TestCase):
         self.assertEqual(cool.parse_names("a, b  c,a"), ["a", "b", "c"])
         self.assertEqual(cool.parse_names(""), [])
 
+    def test_filter_bots(self):
+        ms = [{"id": "1", "bot": False, "names": ["철수", None, "cs"]},
+              {"id": "2", "bot": True, "names": [None, "에필로그봇", "epilogue"]}]
+        out, n = cool.filter_bot_names(["<@1>", "<@2>", "에필로그봇", "철수", "영희"], ms)
+        self.assertEqual(out, ["<@1>", "철수", "영희"])
+        self.assertEqual(n, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
