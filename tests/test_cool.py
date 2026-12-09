@@ -246,6 +246,17 @@ class RaidTest(unittest.TestCase):
         self.assertIn("참여 인원 5명", text)
 
 
+class RandomDrawHelperTest(unittest.TestCase):
+    def test_msg_id(self):
+        self.assertEqual(cool.parse_msg_id("https://discord.com/channels/1/2/345"), 345)
+        self.assertEqual(cool.parse_msg_id(" 678 "), 678)
+        self.assertIsNone(cool.parse_msg_id("abc"))
+
+    def test_names(self):
+        self.assertEqual(cool.parse_names("a, b  c,a"), ["a", "b", "c"])
+        self.assertEqual(cool.parse_names(""), [])
+
+
 if __name__ == "__main__":
     unittest.main()
 

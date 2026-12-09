@@ -39,6 +39,7 @@ WORKER = ThreadPoolExecutor(max_workers=1)
 intents = discord.Intents.none()
 intents.guilds = True            # 포럼 새 글(thread_create)
 intents.guild_reactions = True   # 가입-인증 반응
+intents.voice_states = True      # /랜덤추첨: 내가 들어 있는 음성 채널 사람 (특권 인텐트 아님)
 client = discord.Client(intents=intents)
 tree = app_commands.CommandTree(client)
 GUILD = discord.Object(id=int(CFG["guild_id"]))
@@ -270,6 +271,62 @@ async def on_draw_pick(inter):
     async def submit(minter, item, count):
         await reply(minter, cool.draw_free, CFG, ch, str(minter.user.id), ids, item, count)
     await inter.response.send_modal(DrawModal(submit))
+
+
+ALLOW_USERS = discord.AllowedMentions(users=True, roles=False, everyone=False)
+
+
+@tree.command(name="랜덤추첨", description="후보 중 무작위로 당첨자 뽑기 (메시지 리액션 > 명단 > 역할 > 내 음성채널 > 서버 전체 순)", guild=GUILD)
+@app_commands.describe(
+    인원="뽑을 당첨자 수 (기본 1명)",
+    메시지="이 메시지에 리액션 누른 사람 중에서 뽑기 (메시지 링크 또는 ID)",
+    명단="후보를 직접 입력 (멘션 또는 이름을 띄어쓰기/쉼표로 구분)",
+    역할="이 역할을 가진 사람 중에서 뽑기",
+)
+async def cmd_random_draw(inter: discord.Interaction, 인원: app_commands.Range[int, 1, 50] = 1,
+                          메시지: str | None = None, 명단: str | None = None, 역할: discord.Role | None = None):
+    await inter.response.defer()
+
+    async def fail(text):
+        await inter.followup.send(text, ephemeral=True)
+
+    guild = inter.guild
+    try:
+        if 메시지:
+            mid = cool.parse_msg_id(메시지)
+            if not mid:
+                return await fail("메시지 링크 또는 ID를 확인해주세요.")
+            try:
+                msg = await inter.channel.fetch_message(mid)
+            except discord.NotFound:
+                return await fail("이 채널에서 해당 메시지를 찾을 수 없어요.")
+            users = {}
+            for r in msg.reactions:
+                async for u in r.users():
+                    if not u.bot:
+                        users[u.id] = f"<@{u.id}>"
+            pool = list(users.values())
+        elif 명단:
+            pool = cool.parse_names(명단)
+        elif 역할:
+            pool = [f"<@{m.id}>" async for m in guild.fetch_members(limit=None) if not m.bot and 역할 in m.roles]
+        elif getattr(inter.user, "voice", None) and inter.user.voice.channel:
+            pool = [f"<@{uid}>" for uid, st in inter.user.voice.channel.voice_states.items()
+                    if not (guild.get_member(uid) and guild.get_member(uid).bot)]
+        else:
+            pool = [f"<@{m.id}>" async for m in guild.fetch_members(limit=None) if not m.bot]
+    except discord.Forbidden:
+        return await fail("봇이 서버 멤버 목록·메시지를 볼 권한이 없어요. 개발자 포털에서 SERVER MEMBERS INTENT를 켜거나, 메시지/명단으로 뽑아 주세요.")
+    except discord.HTTPException as e:
+        logging.exception("랜덤추첨 후보 조회 실패")
+        return await fail(f"후보를 불러오지 못했어요: {str(e)[:120]}")
+
+    pool = list(dict.fromkeys(pool))
+    if not pool:
+        return await fail("후보가 없어요 😢")
+    winners = cool.pick(pool, 인원)
+    await inter.followup.send(f"🎉 당첨자: {', '.join(winners)} (후보 {len(pool)}명 중 {len(winners)}명)",
+                              allowed_mentions=ALLOW_USERS)
 
 
 EXTRA_CHOICES = [app_commands.Choice(name=f"{x['emoji']} {x['name']}", value=k) for k, x in cool.extras(CFG).items()]

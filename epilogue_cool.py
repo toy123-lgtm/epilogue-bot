@@ -595,6 +595,17 @@ def pick(pool, n, rng=None):
     return (rng or random.SystemRandom()).sample(list(pool), min(n, len(pool)))
 
 
+def parse_msg_id(text):
+    """/랜덤추첨 메시지 칸: 링크면 마지막 숫자, ID면 그대로. 못 찾으면 None."""
+    m = re.search(r"(\d+)\s*$", (text or "").strip())
+    return int(m.group(1)) if m else None
+
+
+def parse_names(text):
+    """/랜덤추첨 명단 칸: 쉼표·띄어쓰기로 나눠 중복 제거(순서 유지)."""
+    return list(dict.fromkeys(t for t in re.split(r"[,\s]+", (text or "").strip()) if t))
+
+
 def parse_count(text):
     """당첨 인원 입력. 비우면 1. 숫자가 아니거나 1보다 작으면 None."""
     s = re.sub(r"[^\d]", "", text or "")
