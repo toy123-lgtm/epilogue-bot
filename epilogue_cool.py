@@ -586,7 +586,7 @@ def _remove_card(p):
 # 나누기 어려운 드랍템(장비 1개 등)을 같이 간 사람 중 무작위로 1명(또는 n명)에게.
 # 결과는 그 자리(파티 스레드 / 명령을 쓴 채널)에 모두 보이게 올려 공정성을 확인할 수 있게 하고, 멘션 알림은 보내지 않음.
 
-DRAW_MAX = 25
+DRAW_MAX = 100  # 역할 전체 추첨(길드원 60명 안팎)까지
 
 
 def pick(pool, n, rng=None):
@@ -603,21 +603,62 @@ def parse_count(text):
     return int(s) if s and int(s) >= 1 else None
 
 
-def draw_text(item, pool, winners, by, now, plain=False):
-    # plain=True: 직접 입력한 이름이라 멘션 없이 글자 그대로 (/추첨 이름 직접 입력)
-    one = (lambda u: str(u)) if plain else (lambda u: f"<@{u}>")  # noqa: E731
-    names = lambda us: " ".join(one(u) for u in us)  # noqa: E731
+def draw_text(item, pool, winners, by, now):
+    names = lambda us: " ".join(f"<@{u}>" for u in us)  # noqa: E731
+    who = f"대상 {len(pool)}명: {names(pool)}" if len(pool) <= 30 else f"대상 {len(pool)}명"  # 많으면 글이 잘리지 않게 인원만
     return (f"🎲 **{item}** 추첨 결과\n"
             f"당첨: {names(winners)}\n"
-            f"-# 대상 {len(pool)}명: {names(pool)} · 뽑은 사람 <@{by}> · {when(now)}")[:1990]
+            f"-# {who} · 뽑은 사람 <@{by}> · {when(now)}")[:1990]
 
 
-def parse_draw_names(text):
-    """/추첨 '이름 직접 입력': 쉼표·줄바꿈으로 나눔(이름 안의 띄어쓰기는 유지), 중복 제거, 최대 25개.
-    (이름 목록, 25개 초과로 잘렸는지)"""
-    toks = [re.sub(r"\s+", " ", t).strip()[:30] for t in re.split(r"[,\n]+", text or "")]
-    names = list(dict.fromkeys(t for t in toks if t))
-    return names[:DRAW_MAX], len(names) > DRAW_MAX
+def member_label(m):
+    """서버에서 보이는 이름: 서버 닉 > 표시이름 > 계정명."""
+    return m.get("nick") or m.get("global_name") or m.get("username") or str(m["id"])
+
+
+def suggest_members(members, text, limit=25):
+    """/추첨 대상 자동완성. 쉼표로 이어 쓰는 입력의 마지막 조각으로 후보를 찾고, 이미 쓴 사람은 뺌.
+    [(보여줄 이름, 입력창에 들어갈 전체 값)]. 값은 디스코드 한도(100자)에 맞춤."""
+    text = text or ""
+    head, _, tail = text.rpartition(",")
+    prefix = head.strip() + ", " if head.strip() else ""
+    done = {t.strip().lower() for t in head.split(",") if t.strip()}
+    q = tail.strip().lower()
+    out = []
+    for m in members:
+        if m.get("bot"):
+            continue
+        label = member_label(m)
+        if label.lower() in done or (q and q not in label.lower()):
+            continue
+        val = prefix + label
+        if len(val) <= 100:
+            out.append((label[:100], val))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def resolve_members(members, text):
+    """/추첨 대상 입력(쉼표로 구분한 이름 또는 <@ID>) → (사람 ID 목록, 안내할 문제 목록). 봇은 제외."""
+    humans = [m for m in members if not m.get("bot")]
+    ids, problems = [], []
+    for tok in (t.strip() for t in (text or "").split(",")):
+        if not tok:
+            continue
+        mm = re.fullmatch(r"<@!?(\d+)>", tok)
+        if mm:
+            hit = [m for m in humans if str(m["id"]) == mm.group(1)]
+        else:
+            low = tok.lower()
+            hit = [m for m in humans if low in {n.lower() for n in (m.get("nick"), m.get("global_name"), m.get("username")) if n}]
+        if not hit:
+            problems.append(f"'{tok}' 님을 못 찾았어요")
+        elif len(hit) > 1:
+            problems.append(f"'{tok}'은(는) 이름이 같은 사람이 {len(hit)}명이에요")
+        else:
+            ids.append(str(hit[0]["id"]))
+    return list(dict.fromkeys(ids)), problems
 
 
 def _draw_check(item, pool, n):
@@ -671,21 +712,6 @@ def draw_free(cfg, ch, uid, members, item, count_text, now=None, rng=None):
         bot.thread_call(str(ch), "POST", f"/channels/{ch}/messages",
                         {"content": draw_text(item, pool, winners, uid, now), "allowed_mentions": {"parse": []}})
     bot.log("아이템 추첨(/추첨)")
-    return "추첨했어요. 결과는 이 채널에 모두 보이게 올렸어요."
-
-
-def draw_names(cfg, ch, uid, names, item, count_text, now=None, rng=None):
-    """/추첨 '이름 직접 입력' 경로: 체크된 이름 중 추첨해 명령을 쓴 채널에 게시."""
-    now = now or now_ms()
-    pool = list(dict.fromkeys(names))[:DRAW_MAX]
-    item, n, err = _draw_check(item, pool, parse_count(count_text))
-    if err:
-        return err
-    winners = pick(pool, n, rng)
-    if not bot.DRY:
-        bot.thread_call(str(ch), "POST", f"/channels/{ch}/messages",
-                        {"content": draw_text(item, pool, winners, uid, now, plain=True), "allowed_mentions": {"parse": []}})
-    bot.log("아이템 추첨(/추첨 이름 입력)")
     return "추첨했어요. 결과는 이 채널에 모두 보이게 올렸어요."
 
 

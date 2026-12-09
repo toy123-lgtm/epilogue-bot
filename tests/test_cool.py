@@ -246,17 +246,29 @@ class RaidTest(unittest.TestCase):
         self.assertIn("참여 인원 5명", text)
 
 
-class DrawNamesTest(unittest.TestCase):
-    def test_parse(self):
-        self.assertEqual(cool.parse_draw_names("철수, 영희\n민수 b ,철수")[0], ["철수", "영희", "민수 b"])
-        names, cut = cool.parse_draw_names(",".join(str(i) for i in range(30)))
-        self.assertEqual((len(names), cut), (25, True))
+class DrawAutocompleteTest(unittest.TestCase):
+    MS = [{"id": "1", "bot": False, "nick": "웅식", "username": "u1", "roles": []},
+          {"id": "2", "bot": False, "nick": None, "global_name": "토벤", "username": "u2", "roles": []},
+          {"id": "3", "bot": True, "nick": "에필로그봇", "username": "bot", "roles": []},
+          {"id": "4", "bot": False, "nick": "웅식이", "username": "u4", "roles": []}]
 
-    def test_plain_names_not_mentions(self):
-        txt = cool.draw_text("투구", ["철수", "5"], ["5"], "9", 0, plain=True)
-        self.assertIn("당첨: 5\n", txt)
-        self.assertIn("대상 2명: 철수 5", txt)
-        self.assertIn("뽑은 사람 <@9>", txt)
+    def test_suggest(self):
+        self.assertEqual(cool.suggest_members(self.MS, "웅"), [("웅식", "웅식"), ("웅식이", "웅식이")])
+        self.assertEqual(cool.suggest_members(self.MS, "웅식, 토"), [("토벤", "웅식, 토벤")])
+        self.assertEqual(cool.suggest_members(self.MS, "웅식, 웅"), [("웅식이", "웅식, 웅식이")])  # 이미 쓴 사람 제외
+        self.assertEqual(cool.suggest_members(self.MS, "에필"), [])  # 봇 제외
+
+    def test_resolve(self):
+        self.assertEqual(cool.resolve_members(self.MS, "웅식, 토벤, <@4>"), (["1", "2", "4"], []))
+        ids, pr = cool.resolve_members(self.MS, "웅식, 없는사람, 에필로그봇")
+        self.assertEqual(ids, ["1"])
+        self.assertEqual(len(pr), 2)
+
+    def test_big_pool_text_not_cut(self):
+        pool = [str(10**17 + i) for i in range(59)]
+        txt = cool.draw_text("투구", pool, pool[:1], "9", 0)
+        self.assertIn("대상 59명", txt)
+        self.assertIn("뽑은 사람", txt)
 
 
 if __name__ == "__main__":
