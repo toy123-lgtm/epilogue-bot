@@ -256,75 +256,39 @@ class DrawPickView(discord.ui.View):
         await reply(inter, cool.draw_free, CFG, str(inter.channel_id), str(inter.user.id), ids, self.item, str(self.count))
 
 
-_members = {"at": 0.0, "list": []}
-MEMBERS_TTL = 300
-
-
 async def fetch_all_members(guild):
-    """서버 멤버 전체를 REST로 가져옴 (인텐트 없이도 discord.py 검사에 안 걸리게 직접 호출).
-    [{id, bot, nick, global_name, username, roles}]. 개발자 포털 SERVER MEMBERS INTENT가 꺼져 있으면 Forbidden."""
+    """서버 멤버 전체를 REST로 가져옴 (인텐트 없이도 discord.py 검사에 안 걸리게 직접 호출). 역할 추첨 전용.
+    [{id, bot, roles}]. 개발자 포털 SERVER MEMBERS INTENT가 꺼져 있으면 Forbidden."""
     out, after = [], 0
     while True:
         page = await client.http.get_members(guild.id, 1000, after or None)
         for m in page:
             u = m["user"]
-            out.append({"id": u["id"], "bot": bool(u.get("bot")), "nick": m.get("nick"),
-                        "global_name": u.get("global_name"), "username": u.get("username"),
-                        "roles": [str(r) for r in m.get("roles", [])]})
+            out.append({"id": u["id"], "bot": bool(u.get("bot")), "roles": [str(r) for r in m.get("roles", [])]})
         if len(page) < 1000:
             return out
         after = int(page[-1]["user"]["id"])
 
 
-async def get_members(guild, wait=None):
-    """5분 캐시. 자동완성은 3초 제한이라 wait로 기다림을 제한하고, 못 가져오면 낡은 캐시(없으면 빈 목록)."""
-    if time.time() - _members["at"] < MEMBERS_TTL and _members["list"]:
-        return _members["list"]
-    try:
-        lst = await asyncio.wait_for(fetch_all_members(guild), wait)
-    except (asyncio.TimeoutError, discord.HTTPException):
-        if wait is None:
-            raise
-        return _members["list"]
-    _members.update(at=time.time(), list=lst)
-    return lst
-
-
-async def draw_target_complete(inter: discord.Interaction, current: str):
-    try:
-        found = cool.suggest_members(await get_members(inter.guild, wait=2.0), current)
-    except Exception:
-        logging.exception("추첨 자동완성 실패")
-        found = []
-    return [app_commands.Choice(name=n, value=v) for n, v in found]
-
-
 @tree.command(name="추첨", description="나누기 어려운 아이템을 고른 사람 중 무작위로 뽑기 (결과는 이 채널에 보여요)", guild=GUILD)
 @app_commands.describe(아이템="추첨할 아이템 (예: 자쿰투구)", 인원="당첨 인원 (기본 1명)",
-                       대상="뽑을 사람. 글자를 치면 후보가 떠요. 여러 명은 쉼표로 이어서",
-                       역할="이 역할을 가진 사람 전체 (예: 길드원). 대상과 같이 쓰면 합쳐요")
-@app_commands.autocomplete(대상=draw_target_complete)
+                       역할="비우면 사람 선택 메뉴가 떠요. 역할을 고르면 그 역할 전체 중에서 바로 뽑아요 (예: 길드원)")
 async def cmd_draw(inter: discord.Interaction, 아이템: str, 인원: app_commands.Range[int, 1, 50] = 1,
-                   대상: str | None = None, 역할: discord.Role | None = None):
-    if not 대상 and not 역할:  # 대상을 안 적었으면 예전처럼 사람 선택 메뉴를 띄움 (고르면 바로 추첨)
+                   역할: discord.Role | None = None):
+    if not 역할:  # 사람 선택 메뉴 (고르면 바로 추첨)
         return await inter.response.send_message("추첨 대상을 골라 주세요. 고르면 바로 추첨해요.",
                                                  view=DrawPickView(아이템, 인원), ephemeral=True)
     await inter.response.defer(ephemeral=True, thinking=True)  # 멤버 조회가 느려도 3초 제한에 안 걸리게 먼저 응답
     try:
-        members = await asyncio.wait_for(get_members(inter.guild), 30)
-        ids, problems = cool.resolve_members(members, 대상 or "")
-        if 역할:
-            rid = str(역할.id)
-            ids += [str(m["id"]) for m in members if not m["bot"] and rid in m["roles"]]
-        if problems:
-            return await safe_send(inter, "대상을 확인해 주세요: " + ", ".join(problems))
+        rid = str(역할.id)
+        members = await asyncio.wait_for(fetch_all_members(inter.guild), 30)
+        ids = [str(m["id"]) for m in members if not m["bot"] and rid in m["roles"]]
     except discord.Forbidden:
         return await safe_send(inter, "봇이 서버 멤버 목록을 볼 권한이 없어요. 개발자 포털에서 SERVER MEMBERS INTENT를 켜 주세요.")
     except Exception as e:
-        logging.exception("추첨 대상 조회 실패")
+        logging.exception("추첨 역할 조회 실패")
         return await safe_send(inter, f"대상을 불러오지 못했어요: {str(e)[:120]}")
     await reply(inter, cool.draw_free, CFG, str(inter.channel_id), str(inter.user.id), ids, 아이템, str(인원))
-
 
 
 EXTRA_CHOICES = [app_commands.Choice(name=f"{x['emoji']} {x['name']}", value=k) for k, x in cool.extras(CFG).items()]
