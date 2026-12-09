@@ -251,8 +251,69 @@ class DrawPickView(discord.ui.View):
         sel.callback = self.noop
         self.add_item(sel)
 
+        self.add_item(discord.ui.Button(label="이름 직접 입력", style=discord.ButtonStyle.secondary,
+                                        custom_id="draw:names"))
+
     async def noop(self, inter):  # 실제 처리는 on_interaction → on_draw_pick
         pass
+
+
+class NamesModal(discord.ui.Modal, title="추첨 이름 입력"):
+    names = discord.ui.TextInput(label="이름 (쉼표나 줄바꿈으로 구분, 최대 25개)", style=discord.TextStyle.paragraph,
+                                 placeholder="예: 철수, 영희, 민수", max_length=1000)
+
+    async def on_submit(self, inter):
+        names, cut = cool.parse_draw_names(str(self.names.value))
+        if len(names) < 2:
+            return await inter.response.send_message("이름을 2개 이상 적어 주세요.", ephemeral=True)
+        note = f"이름 {len(names)}개가 체크돼 있어요. 빼려면 체크를 풀고 [추첨하기]를 누르세요."
+        if cut:
+            note += " (25개까지만 담았어요)"
+        await inter.response.send_message(note, view=NamesPickView(names, set(range(len(names)))), ephemeral=True)
+
+
+class NamesPickView(discord.ui.View):
+    """직접 입력한 이름을 선택 메뉴로: 체크된 항목이 추첨 대상. 상태는 메시지 자체에 있어 재시작해도 동작."""
+
+    def __init__(self, names, checked):
+        super().__init__(timeout=None)
+        sel = discord.ui.Select(
+            placeholder="추첨 대상", min_values=1, max_values=len(names), custom_id="draw:pick",
+            options=[discord.SelectOption(label=n[:100], value=str(i), default=i in checked) for i, n in enumerate(names)])
+        sel.callback = self.noop
+        self.add_item(sel)
+        go = discord.ui.Button(label="추첨하기", style=discord.ButtonStyle.primary, custom_id="draw:go")
+        go.callback = self.noop
+        self.add_item(go)
+
+    async def noop(self, inter):  # 실제 처리는 on_interaction
+        pass
+
+
+def names_from_message(inter):
+    """이 메시지의 선택 메뉴에서 (전체 이름, 체크된 이름)."""
+    for row in inter.message.components:
+        for c in getattr(row, "children", []):
+            if getattr(c, "custom_id", "") == "draw:pick":
+                return [o.label for o in c.options], [o.label for o in c.options if o.default]
+    return [], []
+
+
+async def on_names_pick(inter):
+    names, _ = names_from_message(inter)
+    chosen = {int(v) for v in (inter.data or {}).get("values", [])}
+    await inter.response.edit_message(view=NamesPickView(names, chosen))
+
+
+async def on_names_go(inter):
+    _, checked = names_from_message(inter)
+    ch = str(inter.channel_id)
+    if len(checked) < 2:
+        return await inter.response.send_message("2개 이상 체크해 주세요.", ephemeral=True)
+
+    async def submit(minter, item, count):
+        await reply(minter, cool.draw_names, CFG, ch, str(minter.user.id), checked, item, count)
+    await inter.response.send_modal(DrawModal(submit))
 
 
 @tree.command(name="추첨", description="나누기 어려운 아이템을 고른 사람 중 무작위로 뽑기 (결과는 이 채널에 보여요)", guild=GUILD)
@@ -368,6 +429,12 @@ async def on_interaction(inter: discord.Interaction):
         return await on_extra_button(inter)
     if cid == "draw:who":
         return await on_draw_pick(inter)
+    if cid == "draw:names":
+        return await inter.response.send_modal(NamesModal())
+    if cid == "draw:pick":
+        return await on_names_pick(inter)
+    if cid == "draw:go":
+        return await on_names_go(inter)
     if not cid.startswith("dist:"):
         return
     # 기록만 바꾸고(디스코드 호출 없음) 버튼 응답으로 바로 화면을 바꾼 뒤, 태그 변경 등은 뒤에서 처리
