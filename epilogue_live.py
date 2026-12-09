@@ -5,6 +5,7 @@
 - /미지급 : 누른 사람의 아직 못 받은/안 보낸 분배금 목록 (본인에게만 보임)
 - /기타분배: 길드대항전·네오도쿄·웨딩파퀘·기타 분배금 글을 기타-분배금 포럼에 (받을 사람 고르기 → 드랍템 입력)
 - 입장 카드 [📝 분배글 만들기] → 봇이 분배금 포럼에 글을 대신 올리고 체크리스트(글쓴이 = 누른 사람)
+- 입장 카드 [🎲 아이템 추첨] / /추첨 : 나누기 어려운 드랍템을 파티원(또는 고른 사람) 중 무작위로 뽑아 결과를 모두 보이게 게시
 - 레이드 입장 기록: 버튼판에서 파티 단위 기록 → 재입장 가능 시각에 채널 알림(🔔 누른 사람만 멘션, DM 없음),
   자동 갱신 주간 일정표(/일정표), /쿨타임, /달력, /입장버튼
 - 기존 epilogue_bot.py auto 작업을 2분마다 실행, 새 분배금 글·가입 인증 반응은 바로 처리
@@ -227,6 +228,50 @@ class PostModal(discord.ui.Modal, title="분배글"):
         wake.set()
 
 
+class DrawModal(discord.ui.Modal, title="아이템 추첨"):
+    """입장 카드 [🎲 아이템 추첨]과 /추첨 공용. submit(inter, 아이템, 인원)으로 처리."""
+    item = discord.ui.TextInput(label="추첨할 아이템", placeholder="예: 자쿰투구, 혼목", max_length=60)
+    count = discord.ui.TextInput(label="당첨 인원 (비우면 1명)", placeholder="예: 1", required=False, max_length=3)
+
+    def __init__(self, submit):
+        super().__init__()
+        self.submit = submit
+
+    async def on_submit(self, inter):
+        await self.submit(inter, str(self.item.value or ""), str(self.count.value or ""))
+
+
+class DrawPickView(discord.ui.View):
+    """/추첨: 대상 고르기 → 아이템 입력창. custom_id(draw:who)로 처리해 봇 재시작·시간 경과에도 동작."""
+
+    def __init__(self):
+        super().__init__(timeout=None)
+        sel = discord.ui.UserSelect(placeholder="추첨 대상 고르기 (나도 넣으려면 같이 골라요)", min_values=2, max_values=25,
+                                    custom_id="draw:who")
+        sel.callback = self.noop
+        self.add_item(sel)
+
+    async def noop(self, inter):  # 실제 처리는 on_interaction → on_draw_pick
+        pass
+
+
+@tree.command(name="추첨", description="나누기 어려운 아이템을 고른 사람 중 무작위로 뽑기 (결과는 이 채널에 보여요)", guild=GUILD)
+async def cmd_draw(inter: discord.Interaction):
+    await inter.response.send_message("추첨 대상을 골라 주세요. 고르면 아이템 입력창이 열려요.",
+                                      view=DrawPickView(), ephemeral=True)
+
+
+async def on_draw_pick(inter):
+    data = inter.data or {}
+    bots = {str(k) for k, v in (data.get("resolved") or {}).get("users", {}).items() if v.get("bot")}
+    ids = [str(u) for u in data.get("values", []) if str(u) not in bots]
+    ch = str(inter.channel_id)
+
+    async def submit(minter, item, count):
+        await reply(minter, cool.draw_free, CFG, ch, str(minter.user.id), ids, item, count)
+    await inter.response.send_modal(DrawModal(submit))
+
+
 EXTRA_CHOICES = [app_commands.Choice(name=f"{x['emoji']} {x['name']}", value=k) for k, x in cool.extras(CFG).items()]
 
 
@@ -290,6 +335,10 @@ async def on_raid_button(inter, cid):
         return await inter.response.send_modal(TimeModal(arg))
     if act == "post":
         return await inter.response.send_modal(PostModal(arg, cool.post_fields(arg)))
+    if act == "draw":
+        async def submit(minter, item, count):
+            await reply(minter, cool.draw, CFG, arg, str(minter.user.id), roles_of(minter), item, count)
+        return await inter.response.send_modal(DrawModal(submit))
     if act in ("sub", "unsub"):
         return await reply(inter, cool.subscribe, CFG, arg, uid, act == "sub")
     if act == "del":
@@ -317,6 +366,8 @@ async def on_interaction(inter: discord.Interaction):
         return await on_extra_pick(inter, cid.split(":", 2)[2])
     if cid == "xdist:edit":
         return await on_extra_button(inter)
+    if cid == "draw:who":
+        return await on_draw_pick(inter)
     if not cid.startswith("dist:"):
         return
     # 기록만 바꾸고(디스코드 호출 없음) 버튼 응답으로 바로 화면을 바꾼 뒤, 태그 변경 등은 뒤에서 처리
