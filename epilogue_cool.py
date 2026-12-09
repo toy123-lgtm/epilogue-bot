@@ -603,21 +603,11 @@ def parse_count(text):
     return int(s) if s and int(s) >= 1 else None
 
 
-def draw_text(item, pool, winners, by, now, plain=False):
-    # plain=True: 직접 입력한 이름이라 멘션 없이 글자 그대로 (/추첨 이름 직접 입력)
-    one = (lambda u: str(u)) if plain else (lambda u: f"<@{u}>")  # noqa: E731
-    names = lambda us: " ".join(one(u) for u in us)  # noqa: E731
+def draw_text(item, pool, winners, by, now):
+    names = lambda us: " ".join(f"<@{u}>" for u in us)  # noqa: E731
     return (f"🎲 **{item}** 추첨 결과\n"
             f"당첨: {names(winners)}\n"
             f"-# 대상 {len(pool)}명: {names(pool)} · 뽑은 사람 <@{by}> · {when(now)}")[:1990]
-
-
-def parse_draw_names(text):
-    """/추첨 '이름 직접 입력': 쉼표·줄바꿈으로 나눔(이름 안의 띄어쓰기는 유지), 중복 제거, 최대 25개.
-    (이름 목록, 25개 초과로 잘렸는지)"""
-    toks = [re.sub(r"\s+", " ", t).strip()[:30] for t in re.split(r"[,\n]+", text or "")]
-    names = list(dict.fromkeys(t for t in toks if t))
-    return names[:DRAW_MAX], len(names) > DRAW_MAX
 
 
 def _draw_check(item, pool, n):
@@ -671,21 +661,6 @@ def draw_free(cfg, ch, uid, members, item, count_text, now=None, rng=None):
         bot.thread_call(str(ch), "POST", f"/channels/{ch}/messages",
                         {"content": draw_text(item, pool, winners, uid, now), "allowed_mentions": {"parse": []}})
     bot.log("아이템 추첨(/추첨)")
-    return "추첨했어요. 결과는 이 채널에 모두 보이게 올렸어요."
-
-
-def draw_names(cfg, ch, uid, names, item, count_text, now=None, rng=None):
-    """/추첨 '이름 직접 입력' 경로: 체크된 이름 중 추첨해 명령을 쓴 채널에 게시."""
-    now = now or now_ms()
-    pool = list(dict.fromkeys(names))[:DRAW_MAX]
-    item, n, err = _draw_check(item, pool, parse_count(count_text))
-    if err:
-        return err
-    winners = pick(pool, n, rng)
-    if not bot.DRY:
-        bot.thread_call(str(ch), "POST", f"/channels/{ch}/messages",
-                        {"content": draw_text(item, pool, winners, uid, now, plain=True), "allowed_mentions": {"parse": []}})
-    bot.log("아이템 추첨(/추첨 이름 입력)")
     return "추첨했어요. 결과는 이 채널에 모두 보이게 올렸어요."
 
 

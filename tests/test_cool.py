@@ -246,19 +246,6 @@ class RaidTest(unittest.TestCase):
         self.assertIn("참여 인원 5명", text)
 
 
-class DrawNamesTest(unittest.TestCase):
-    def test_parse(self):
-        self.assertEqual(cool.parse_draw_names("철수, 영희\n민수 b ,철수")[0], ["철수", "영희", "민수 b"])
-        names, cut = cool.parse_draw_names(",".join(str(i) for i in range(30)))
-        self.assertEqual((len(names), cut), (25, True))
-
-    def test_plain_names_not_mentions(self):
-        txt = cool.draw_text("투구", ["철수", "5"], ["5"], "9", 0, plain=True)
-        self.assertIn("당첨: 5\n", txt)
-        self.assertIn("대상 2명: 철수 5", txt)
-        self.assertIn("뽑은 사람 <@9>", txt)
-
-
 if __name__ == "__main__":
     unittest.main()
 
