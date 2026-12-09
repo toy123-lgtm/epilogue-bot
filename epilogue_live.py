@@ -39,6 +39,7 @@ WORKER = ThreadPoolExecutor(max_workers=1)
 intents = discord.Intents.none()
 intents.guilds = True            # 포럼 새 글(thread_create)
 intents.guild_reactions = True   # 가입-인증 반응
+intents.voice_states = True      # /뽑기: 내가 들어 있는 음성 채널 사람 (특권 인텐트 아님)
 client = discord.Client(intents=intents)
 tree = app_commands.CommandTree(client)
 GUILD = discord.Object(id=int(CFG["guild_id"]))
@@ -270,6 +271,107 @@ async def on_draw_pick(inter):
     async def submit(minter, item, count):
         await reply(minter, cool.draw_free, CFG, ch, str(minter.user.id), ids, item, count)
     await inter.response.send_modal(DrawModal(submit))
+
+
+ALLOW_USERS = discord.AllowedMentions(users=True, roles=False, everyone=False)
+
+
+@tree.command(name="뽑기", description="후보 중 무작위로 당첨자 뽑기 (메시지 리액션 > 명단 > 역할 > 내 음성채널 > 서버 전체 순)", guild=GUILD)
+@app_commands.describe(
+    인원="뽑을 당첨자 수 (기본 1명)",
+    메시지="이 메시지에 리액션 누른 사람 중에서 뽑기 (메시지 링크 또는 ID)",
+    명단="후보를 직접 입력 (멘션 또는 이름을 띄어쓰기/쉼표로 구분)",
+    역할="이 역할을 가진 사람 중에서 뽑기",
+)
+async def fetch_all_members(guild):
+    """서버 멤버 전체를 REST로 가져옴 (discord.py의 fetch_members는 members 인텐트가 없으면 예외라 직접 호출).
+    [{id, bot, names, roles}]. 개발자 포털에서 SERVER MEMBERS INTENT가 꺼져 있으면 Forbidden."""
+    out, after = [], 0
+    while True:
+        page = await client.http.get_members(guild.id, 1000, after or None)
+        for m in page:
+            u = m["user"]
+            out.append({"id": u["id"], "bot": bool(u.get("bot")), "roles": [str(r) for r in m.get("roles", [])],
+                        "names": [m.get("nick"), u.get("global_name"), u.get("username")]})
+        if len(page) < 1000:
+            return out
+        after = int(page[-1]["user"]["id"])
+
+
+DRAW_TIMEOUT = 60
+
+
+@tree.command(name="뽑기", description="후보 중 무작위로 당첨자 뽑기 (메시지 리액션 > 명단 > 역할 > 내 음성채널 > 서버 전체 순)", guild=GUILD)
+@app_commands.describe(
+    인원="뽑을 당첨자 수 (기본 1명)",
+    메시지="이 메시지에 리액션 누른 사람 중에서 뽑기 (메시지 링크 또는 ID)",
+    명단="후보를 직접 입력 (멘션 또는 이름을 띄어쓰기/쉼표로 구분, 봇은 자동 제외)",
+    역할="이 역할을 가진 사람 중에서 뽑기",
+)
+async def cmd_random_draw(inter: discord.Interaction, 인원: app_commands.Range[int, 1, 50] = 1,
+                          메시지: str | None = None, 명단: str | None = None, 역할: discord.Role | None = None):
+    # 느린 작업(멤버 조회 등) 전에 3초 안에 응답 예약. 이후 어떤 오류·지연이든 반드시 followup으로 끝냄
+    await inter.response.defer()
+
+    async def fail(text):
+        await inter.followup.send(text, ephemeral=True)
+
+    async def run():
+        guild, me = inter.guild, client.user.id
+        note = ""
+        if 메시지:
+            mid = cool.parse_msg_id(메시지)
+            if not mid:
+                return None, "메시지 링크 또는 ID를 확인해주세요.", ""
+            try:
+                msg = await inter.channel.fetch_message(mid)
+            except discord.NotFound:
+                return None, "이 채널에서 해당 메시지를 찾을 수 없어요.", ""
+            users = {}
+            for r in msg.reactions:
+                async for u in r.users():
+                    if not u.bot and u.id != me:
+                        users[u.id] = f"<@{u.id}>"
+            return list(users.values()), None, note
+        if 명단:
+            pool = cool.parse_names(명단)
+            try:
+                members = await fetch_all_members(guild)
+                pool, dropped = cool.filter_bot_names(pool, members)
+                if dropped:
+                    note = f" (봇 {dropped}개 제외)"
+            except discord.Forbidden:
+                note = " (⚠️ 멤버 목록 권한이 없어 봇 제외는 못 했어요)"
+            return pool, None, note
+        if 역할:
+            rid = str(역할.id)
+            return [f"<@{m['id']}>" for m in await fetch_all_members(guild) if not m["bot"] and rid in m["roles"]], None, note
+        vs = getattr(inter.user, "voice", None)
+        if vs and vs.channel:
+            ids = [uid for uid in vs.channel.voice_states if uid != me and not (guild.get_member(uid) and guild.get_member(uid).bot)]
+            return [f"<@{uid}>" for uid in ids], None, note
+        return [f"<@{m['id']}>" for m in await fetch_all_members(guild) if not m["bot"]], None, note
+
+    try:
+        pool, err, note = await asyncio.wait_for(run(), DRAW_TIMEOUT)
+    except discord.Forbidden:
+        return await fail("봇이 서버 멤버 목록·메시지를 볼 권한이 없어요. 개발자 포털에서 SERVER MEMBERS INTENT를 켜거나, 메시지/명단으로 뽑아 주세요.")
+    except asyncio.TimeoutError:
+        return await fail("후보를 불러오는 데 너무 오래 걸렸어요. 잠시 뒤 다시 해 보거나 명단/메시지로 뽑아 주세요.")
+    except Exception as e:  # discord.HTTPException 포함: '생각 중…'으로 남지 않게 항상 안내
+        logging.exception("뽑기 후보 조회 실패")
+        return await fail(f"후보를 불러오지 못했어요: {str(e)[:120]}")
+    if err:
+        return await fail(err)
+    pool = list(dict.fromkeys(pool))
+    if not pool:
+        return await fail("후보가 없어요 😢")
+    winners = cool.pick(pool, 인원)
+    try:
+        await inter.followup.send(f"🎉 당첨자: {', '.join(winners)} (후보 {len(pool)}명 중 {len(winners)}명){note}",
+                                  allowed_mentions=ALLOW_USERS)
+    except Exception:
+        logging.exception("뽑기 결과 전송 실패")
 
 
 EXTRA_CHOICES = [app_commands.Choice(name=f"{x['emoji']} {x['name']}", value=k) for k, x in cool.extras(CFG).items()]
