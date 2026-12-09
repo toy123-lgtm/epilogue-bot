@@ -261,37 +261,26 @@ class DrawPickView(discord.ui.View):
         await reply(inter, cool.draw_free, CFG, ch, str(inter.user.id), ids, self.item, str(self.count))
 
 
-if hasattr(discord.ui, "Label"):  # discord.py 2.6+: 한 팝업에 아이템·인원·대상을 같이 (낮은 버전이면 아래 메뉴 방식으로 대신함)
-    class DrawFormModal(discord.ui.Modal, title="아이템 추첨"):
-        item = discord.ui.TextInput(label="추첨할 아이템", placeholder="예: 자쿰투구, 혼목", max_length=60)
-        count = discord.ui.TextInput(label="당첨 인원 (비우면 1명)", placeholder="예: 1", required=False, max_length=3)
-        # 디스코드 사람 검색창은 한글 마지막 글자가 겹치는 문제(표웅식식)가 있어, 글자 칸으로도 받음 (일반 글자 칸은 정상)
-        names = discord.ui.TextInput(label="대상 이름 (띄어쓰기로 구분)", placeholder="예: 웅식 추링 토벤  (이름 일부만 써도 돼요)",
-                                     required=False, max_length=500)
-        who = discord.ui.Label(text="또는 검색해서 고르기", description="위 이름 칸과 합쳐서 추첨해요. 둘 중 하나만 써도 돼요",
-                               component=discord.ui.UserSelect(placeholder="이름 검색해서 고르기", min_values=0,
-                                                               max_values=25, required=False))
+class DrawFormModal(discord.ui.Modal, title="아이템 추첨"):
+    """/추첨 팝업: 아이템·인원·대상 이름. 대상은 글자 칸으로 받음(디스코드 사람 검색창은 한글 마지막 글자가 겹쳐서 뺌)."""
+    item = discord.ui.TextInput(label="추첨할 아이템", placeholder="예: 자쿰투구, 혼목", max_length=60)
+    count = discord.ui.TextInput(label="당첨 인원 (비우면 1명)", placeholder="예: 1", required=False, max_length=3)
+    names = discord.ui.TextInput(label="대상 이름 (띄어쓰기로 구분)", placeholder="예: 웅식 추링 토벤  (이름 일부만 써도 돼요)",
+                                 style=discord.TextStyle.paragraph, max_length=500)
 
-        async def on_submit(self, inter):
-            ids = [str(u.id) for u in self.who.component.values if not u.bot]
-            text = str(self.names.value or "").strip()
-            if text:
-                await inter.response.defer(ephemeral=True, thinking=True)  # 멤버 조회 전에 3초 제한 피하기
-                try:
-                    found, problems = cool.match_names(await asyncio.wait_for(fetch_all_members(inter.guild), 30), text)
-                except discord.Forbidden:
-                    return await safe_send(inter, "봇이 서버 멤버 목록을 볼 권한이 없어 이름 칸을 못 읽었어요. "
-                                                  "검색 칸으로 골라 주시거나, 개발자 포털에서 SERVER MEMBERS INTENT를 켜 주세요.")
-                except Exception as e:
-                    logging.exception("추첨 이름 조회 실패")
-                    return await safe_send(inter, f"이름을 확인하지 못했어요: {str(e)[:120]}")
-                if problems:
-                    return await safe_send(inter, "이름을 확인해 주세요.\n" + "\n".join(problems))
-                ids = list(dict.fromkeys(ids + found))
-            await reply(inter, cool.draw_free, CFG, str(inter.channel_id), str(inter.user.id), ids,
-                        str(self.item.value or ""), str(self.count.value or ""))
-else:
-    DrawFormModal = None
+    async def on_submit(self, inter):
+        await inter.response.defer(ephemeral=True, thinking=True)  # 멤버 조회 전에 3초 제한 피하기
+        try:
+            ids, problems = cool.match_names(await asyncio.wait_for(fetch_all_members(inter.guild), 30), str(self.names.value))
+        except discord.Forbidden:
+            return await safe_send(inter, "봇이 서버 멤버 목록을 볼 권한이 없어요. 개발자 포털에서 SERVER MEMBERS INTENT를 켜 주세요.")
+        except Exception as e:
+            logging.exception("추첨 이름 조회 실패")
+            return await safe_send(inter, f"이름을 확인하지 못했어요: {str(e)[:120]}")
+        if problems:
+            return await safe_send(inter, "이름을 확인해 주세요.\n" + "\n".join(problems))
+        await reply(inter, cool.draw_free, CFG, str(inter.channel_id), str(inter.user.id), ids,
+                    str(self.item.value or ""), str(self.count.value or ""))
 
 
 async def fetch_all_members(guild):
@@ -314,7 +303,7 @@ async def fetch_all_members(guild):
                        역할="비우면 사람 선택 메뉴가 떠요. 역할을 고르면 그 역할 전체 중에서 바로 뽑아요 (예: 길드원)")
 async def cmd_draw(inter: discord.Interaction, 아이템: str | None = None, 인원: app_commands.Range[int, 1, 50] = 1,
                    역할: discord.Role | None = None):
-    if not 역할 and not 아이템 and DrawFormModal:  # 팝업 하나로: 아이템 적고 대상 검색
+    if not 역할 and not 아이템:  # 팝업 하나로: 아이템·인원·대상 이름을 한 번에
         return await inter.response.send_modal(DrawFormModal())
     if not 역할:  # 사람 선택 메뉴 (아이템을 적었으면 고르면 바로 추첨, 아니면 아이템 입력창)
         return await inter.response.send_message("추첨 대상을 골라 주세요. 고르면 " + ("바로 추첨해요." if 아이템 else "아이템 입력창이 열려요."),
