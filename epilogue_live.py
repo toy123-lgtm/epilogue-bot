@@ -276,13 +276,6 @@ async def on_draw_pick(inter):
 ALLOW_USERS = discord.AllowedMentions(users=True, roles=False, everyone=False)
 
 
-@tree.command(name="뽑기", description="후보 중 무작위로 당첨자 뽑기 (메시지 리액션 > 명단 > 역할 > 내 음성채널 > 서버 전체 순)", guild=GUILD)
-@app_commands.describe(
-    인원="뽑을 당첨자 수 (기본 1명)",
-    메시지="이 메시지에 리액션 누른 사람 중에서 뽑기 (메시지 링크 또는 ID)",
-    명단="후보를 직접 입력 (멘션 또는 이름을 띄어쓰기/쉼표로 구분)",
-    역할="이 역할을 가진 사람 중에서 뽑기",
-)
 async def fetch_all_members(guild):
     """서버 멤버 전체를 REST로 가져옴 (discord.py의 fetch_members는 members 인텐트가 없으면 예외라 직접 호출).
     [{id, bot, names, roles}]. 개발자 포털에서 SERVER MEMBERS INTENT가 꺼져 있으면 Forbidden."""
