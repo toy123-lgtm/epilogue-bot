@@ -253,7 +253,12 @@ class DrawPickView(discord.ui.View):
 
     async def done(self, inter):
         ids = [str(u.id) for u in self.sel.values if not u.bot]
-        await reply(inter, cool.draw_free, CFG, str(inter.channel_id), str(inter.user.id), ids, self.item, str(self.count))
+        ch = str(inter.channel_id)
+        if not self.item:  # 아이템을 안 적고 쓴 경우: 예전처럼 대상을 고르면 아이템·인원 입력창
+            async def submit(minter, item, count):
+                await reply(minter, cool.draw_free, CFG, ch, str(minter.user.id), ids, item, count)
+            return await inter.response.send_modal(DrawModal(submit))
+        await reply(inter, cool.draw_free, CFG, ch, str(inter.user.id), ids, self.item, str(self.count))
 
 
 async def fetch_all_members(guild):
@@ -271,13 +276,15 @@ async def fetch_all_members(guild):
 
 
 @tree.command(name="추첨", description="나누기 어려운 아이템을 고른 사람 중 무작위로 뽑기 (결과는 이 채널에 보여요)", guild=GUILD)
-@app_commands.describe(아이템="추첨할 아이템 (예: 자쿰투구)", 인원="당첨 인원 (기본 1명)",
+@app_commands.describe(아이템="비우면 대상을 고른 뒤 입력창에서 적어요 (예: 자쿰투구)", 인원="당첨 인원 (기본 1명)",
                        역할="비우면 사람 선택 메뉴가 떠요. 역할을 고르면 그 역할 전체 중에서 바로 뽑아요 (예: 길드원)")
-async def cmd_draw(inter: discord.Interaction, 아이템: str, 인원: app_commands.Range[int, 1, 50] = 1,
+async def cmd_draw(inter: discord.Interaction, 아이템: str | None = None, 인원: app_commands.Range[int, 1, 50] = 1,
                    역할: discord.Role | None = None):
-    if not 역할:  # 사람 선택 메뉴 (고르면 바로 추첨)
-        return await inter.response.send_message("추첨 대상을 골라 주세요. 고르면 바로 추첨해요.",
+    if not 역할:  # 사람 선택 메뉴 (아이템을 적었으면 고르면 바로 추첨, 아니면 아이템 입력창)
+        return await inter.response.send_message("추첨 대상을 골라 주세요. 고르면 " + ("바로 추첨해요." if 아이템 else "아이템 입력창이 열려요."),
                                                  view=DrawPickView(아이템, 인원), ephemeral=True)
+    if not 아이템:
+        return await inter.response.send_message("역할로 뽑을 땐 아이템 칸에 추첨할 아이템을 적어 주세요.", ephemeral=True)
     await inter.response.defer(ephemeral=True, thinking=True)  # 멤버 조회가 느려도 3초 제한에 안 걸리게 먼저 응답
     try:
         rid = str(역할.id)
