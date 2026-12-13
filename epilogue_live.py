@@ -176,6 +176,43 @@ class PickView(discord.ui.View):
         pass
 
 
+class AddView(discord.ui.View):
+    """카드 [➕ 인원 추가]: 나중에 넣을 사람 고르기. custom_id(raid:addwho:pid / raid:addname:pid)로 처리 → 재시작 뒤에도 동작."""
+
+    def __init__(self, pid):
+        super().__init__(timeout=None)
+        sel = discord.ui.UserSelect(placeholder="추가할 사람 고르기", min_values=1, max_values=24, custom_id=f"raid:addwho:{pid}")
+        btn = discord.ui.Button(label="이름으로 추가", style=discord.ButtonStyle.secondary, row=1, custom_id=f"raid:addname:{pid}")
+        for it in (sel, btn):
+            it.callback = self.noop
+            self.add_item(it)
+
+    async def noop(self, inter):
+        pass
+
+
+class AddNameModal(discord.ui.Modal, title="이름으로 인원 추가"):
+    names = discord.ui.TextInput(label="추가할 이름 (띄어쓰기로 구분)", placeholder="예: 웅식 추링  (이름 일부만 써도 돼요)",
+                                 style=discord.TextStyle.paragraph, max_length=500)
+
+    def __init__(self, pid):
+        super().__init__()
+        self.pid = pid
+
+    async def on_submit(self, inter):
+        await inter.response.defer(ephemeral=True, thinking=True)
+        try:
+            ids, problems = cool.match_names(await asyncio.wait_for(fetch_all_members(inter.guild), 30), str(self.names.value))
+        except discord.Forbidden:
+            return await safe_send(inter, "봇이 서버 멤버 목록을 볼 권한이 없어요. 개발자 포털에서 SERVER MEMBERS INTENT를 켜 주세요.")
+        except Exception as e:
+            logging.exception("인원 추가 이름 조회 실패")
+            return await safe_send(inter, f"이름을 확인하지 못했어요: {str(e)[:120]}")
+        if problems:
+            return await safe_send(inter, "이름을 확인해 주세요.\n" + "\n".join(problems))
+        await reply(inter, cool.add_members, CFG, self.pid, str(inter.user.id), roles_of(inter), ids)
+
+
 async def pick_done(inter, key, ids):
     await inter.response.edit_message(content="기록 중…", view=None)
     try:
@@ -382,6 +419,17 @@ async def on_raid_button(inter, cid):
         return await pick_done(inter, arg, [u for u in ids if u not in bots])
     if act == "solo":
         return await pick_done(inter, arg, [])
+    if act == "add":
+        return await inter.response.send_message("파티에 추가할 사람을 골라 주세요. 스레드에 초대되고 카드·다시 입장 가능 시각에 반영돼요.",
+                                                 view=AddView(arg), ephemeral=True)
+    if act == "addwho":
+        res = ((inter.data or {}).get("resolved") or {}).get("users", {})
+        ids = [str(u) for u in (inter.data or {}).get("values", []) if not res.get(str(u), {}).get("bot")]
+        await inter.response.edit_message(content="추가 중…", view=None)
+        text = await work(cool.add_members, CFG, arg, uid, roles_of(inter), ids)
+        return await inter.edit_original_response(content=text)
+    if act == "addname":
+        return await inter.response.send_modal(AddNameModal(arg))
     if act == "time":
         return await inter.response.send_modal(TimeModal(arg))
     if act == "post":
