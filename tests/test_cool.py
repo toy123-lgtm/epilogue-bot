@@ -245,6 +245,15 @@ class RaidTest(unittest.TestCase):
         self.assertIn("입장 기록 2건", text)
         self.assertIn("참여 인원 5명", text)
 
+    def test_usage_log_shows_who(self):
+        cool.record(self.cfg, "zakum", "5", ["6", "7"], "CH", now=self.t0)
+        cool.subscribe(self.cfg, "p1", "6")
+        cool.view("9")
+        text = cool.usage_text(self.cfg, cool.now_ms())
+        for u in ("<@5>", "<@6>", "<@9>"):
+            self.assertIn(u, text)
+        self.assertNotIn("<@7>", text.split("도입 전")[0])
+
 
 class DrawBigPoolTest(unittest.TestCase):
     def test_big_pool_text_not_cut(self):
