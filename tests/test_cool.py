@@ -503,6 +503,33 @@ class DrawTest(unittest.TestCase):
         self.assertNotIn("raid:draw:p2", ids)
         self.assertIn("/추첨", cool.draw(self.cfg, "p2", "5", [], "투구", ""))
 
+    def test_add_members(self):
+        cool.record(self.cfg, "toad", "1", ["2"], "CH", now=self.t0)
+        cool.record(self.cfg, "toad", "8", [], "CH", now=self.t0 + 24 * H * 30)  # 다른 날 별개 파티
+        self.calls.clear()
+        note = cool.add_members(self.cfg, "p1", "1", [], ["3", "2", "4"])
+        self.assertEqual(self.parties()["p1"]["members"], ["1", "2", "3", "4"])
+        self.assertIn("추가했어요", note)
+        self.assertTrue(any(m == "PATCH" for m, _, _ in self.calls))  # 카드 갱신
+        self.assertTrue(cool.in_party(self.parties()["p1"], "3"))
+        self.assertIn("운영진만", cool.add_members(self.cfg, "p1", "9", [], ["5"]))
+        self.assertIn("새 사람이 없어요", cool.add_members(self.cfg, "p1", "1", [], ["2"]))
+
+    def test_add_member_clash_skipped(self):
+        cool.record(self.cfg, "toad", "1", ["2"], "CH", now=self.t0)
+        cool.record(self.cfg, "toad", "7", [], "CH", now=self.t0)
+        note = cool.add_members(self.cfg, "p1", "1", [], ["7"])
+        self.assertIn("못 넣었어요", note)
+        self.assertNotIn("7", self.parties()["p1"]["members"])
+
+    def test_add_member_back_from_out(self):
+        cool.record(self.cfg, "toad", "1", ["2"], "CH", now=self.t0)
+        cool.delete(self.cfg, "p1", "2", [])
+        cool.add_members(self.cfg, "p1", "1", [], ["2"])
+        p = self.parties()["p1"]
+        self.assertIn("2", p["members"])
+        self.assertNotIn("2", p.get("out", []))
+
     def test_free_draw(self):
         import random
         note = cool.draw_free(self.cfg, "CH2", "5", ["6", "7", "6"], "혼테일 목걸이", "", now=self.t0,

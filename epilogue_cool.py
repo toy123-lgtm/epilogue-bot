@@ -241,7 +241,8 @@ def card(cfg, pid, p):
         btns.insert(2, {"type": 2, "style": 1, "custom_id": f"raid:post:{pid}", "label": "분배글 고치기" if p.get("post") else "분배글 만들기",
                         "emoji": {"name": "📝"}})
         rows.append({"type": 1, "components": [  # 한 줄에 버튼 5개까지라 둘째 줄
-            {"type": 2, "style": 2, "custom_id": f"raid:draw:{pid}", "label": "아이템 추첨", "emoji": {"name": "🎲"}}]})
+            {"type": 2, "style": 2, "custom_id": f"raid:draw:{pid}", "label": "아이템 추첨", "emoji": {"name": "🎲"}},
+            {"type": 2, "style": 2, "custom_id": f"raid:add:{pid}", "label": "인원 추가", "emoji": {"name": "➕"}}]})
     return {"content": body[:1990], "components": rows, "allowed_mentions": {"parse": []}}
 
 
@@ -584,6 +585,51 @@ def delete(cfg, pid, uid, roles):
         _edit_card(cfg, pid, p)
     refresh_board(cfg)
     return note
+
+
+def add_members(cfg, pid, uid, roles, ids, now=None):
+    """카드의 [➕ 인원 추가]: 빠진 사람을 나중에 파티에 넣음. 파티 스레드에 초대하고 카드·쿨타임·일정에 반영.
+    이미 같은 레이드 쿨타임 중인 사람은 중복 기록을 막기 위해 제외하고 안내."""
+    st, r = _st()
+    p = r["parties"].get(pid)
+    if not p:
+        return "이미 없는 기록이에요."
+    if p["members"] == "all":
+        return "길드 전체 기록에는 사람을 추가할 수 없어요."
+    if not can_edit(cfg, p, uid, roles):
+        return "기록한 사람·파티원·운영진만 추가할 수 있어요."
+    new = [u for u in dict.fromkeys(str(i) for i in ids) if u not in p["members"]]
+    if not new:
+        return "추가할 새 사람이 없어요. 이미 파티원이거나 고르지 않았어요."
+    others = {k: q for k, q in r["parties"].items() if k != pid}
+    ok, skipped = [], []
+    for u in new:
+        if clash(cfg, others, p["raid"], [u], p["at"]):
+            skipped.append(u)
+        else:
+            ok.append(u)
+    room = 25 - len(p["members"])
+    skipped += [f for f in ok[max(room, 0):]]
+    ok = ok[:max(room, 0)]
+    lines = []
+    if ok:
+        p["members"].extend(ok)
+        p["out"] = [u for u in p.get("out", []) if u not in ok]
+        track(st, "record", ok, p["raid"], now)
+        bot.save_state(st)
+        if not bot.DRY:
+            for u in ok:
+                try:
+                    bot.thread_call(p["ch"], "PUT", f"/channels/{p['ch']}/thread-members/{u}")
+                except RuntimeError as e:
+                    bot.log(f"파티 스레드 멤버 추가 실패 ({str(e)[:80]})")
+        _edit_card(cfg, pid, p)
+        refresh_board(cfg, now=now)
+        lines.append("추가했어요: " + " ".join(f"<@{u}>" for u in ok)
+                     + f"\n다시 입장 가능: {when(next_at(cfg, p))}부터")
+    if skipped:
+        lines.append("못 넣었어요 (이미 같은 레이드 쿨타임 중이거나 파티가 25명): " + " ".join(f"<@{u}>" for u in skipped))
+    return "\n".join(lines)
 
 
 def _remove_card(p):
