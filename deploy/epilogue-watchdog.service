@@ -1,0 +1,7 @@
+[Unit]
+Description=에필로그 봇 감시 (꺼짐·반복 재시작 시 웹훅 알림)
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/epilogue-bot.env
+ExecStart=/bin/bash /home/ubuntu/epilogue-bot/deploy/watchdog.sh

@@ -1,1 +1,3 @@
 __pycache__/
+# 봇 기록(길드원 ID 포함)은 서버의 /var/lib/epilogue-bot/state.json 에만 둠. 저장소에 올리지 않음
+epilogue_state.json

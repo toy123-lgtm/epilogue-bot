@@ -3,6 +3,7 @@
 # Cloud Shell에서 한 줄:  ssh -i ~/.ssh/epilogue ubuntu@$(cat ~/epilogue-ip) 'bash ~/epilogue-bot/deploy/update.sh'
 set -uo pipefail
 cd /home/ubuntu/epilogue-bot
+git checkout -q -- epilogue_state.json 2>/dev/null || true  # 저장소에서 빠진 옛 기록 파일 때문에 pull이 막히지 않게
 git pull -q origin main && echo "✅ 코드: $(git log --oneline -1)"
 bash deploy/setup.sh >/tmp/epilogue-setup.log 2>&1 && echo "✅ 설치 갱신 완료" || { echo "❌ 설치 실패:"; tail -5 /tmp/epilogue-setup.log; }
 sudo systemctl stop epilogue-bot
@@ -12,6 +13,7 @@ sudo systemctl start epilogue-bot
 sleep 20
 echo "---- 점검 ----"
 echo "서비스: $(systemctl is-active epilogue-bot) (켜진 시각 $(systemctl show -p ActiveEnterTimestamp --value epilogue-bot))"
+echo "감시 타이머: $(systemctl is-active epilogue-watchdog.timer)"
 echo "재시작 횟수: $(systemctl show -p NRestarts --value epilogue-bot)"
 echo "메모리 여유: $(free -m | awk '/Mem/{print $7}')MB, 디스크 여유: $(df -h / | awk 'NR==2{print $4}')"
 echo "최근 오류(24시간): $(journalctl -u epilogue-bot --since '24 hours ago' --no-pager | grep -ciE 'error|traceback|실패')건"
