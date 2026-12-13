@@ -524,7 +524,29 @@ def set_time(cfg, pid, uid, roles, text, now=None):
     bot.save_state(st)
     _edit_card(cfg, pid, p)
     refresh_board(cfg, now=now)
-    return f"입장 시각을 {when(at)}로 고쳤어요. 다시 입장 가능: {when(next_at(cfg, p))}부터"
+    renamed = _retitle(cfg, p)
+    return (f"입장 시각을 {when(at)}로 고쳤어요. 다시 입장 가능: {when(next_at(cfg, p))}부터"
+            + ("" if renamed else "\n-# 제목은 디스코드 이름 변경 제한 때문에 못 바꿨어요. 잠시 뒤 다시 고치면 바뀌어요."))
+
+
+def _retitle(cfg, p):
+    """시각이 바뀌면 파티 스레드 이름과 분배글 제목도 새 시각으로. 디스코드는 스레드 이름을 10분에 2번까지만 바꿀 수 있어
+    제한에 걸리면 기다리지 않고 포기(False). 바꿀 게 없거나 성공하면 True."""
+    if bot.DRY:
+        return True
+    ok = True
+    items = []
+    if p.get("parent") and p.get("ch"):
+        items.append((p["ch"], f"{label(cfg, p['raid'])} {when(p['at'])} 파티"))
+    if p.get("post"):
+        items.append((p["post"], f"{label(cfg, p['raid'])} {when(p['at'])} 분배"))
+    for tid, name in items:
+        try:
+            bot.thread_call(tid, "PATCH", f"/channels/{tid}", {"name": name[:100]}, wait429=False)
+        except RuntimeError as e:
+            bot.log(f"스레드 이름 변경 실패 ({str(e)[:80]})")
+            ok = False
+    return ok
 
 
 def delete(cfg, pid, uid, roles):
