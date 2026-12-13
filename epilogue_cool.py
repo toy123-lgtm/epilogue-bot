@@ -163,9 +163,19 @@ def _h(uid):
     return hashlib.sha256(f"epilogue:{uid}".encode()).hexdigest()[:10]
 
 
-def track(st, kind, users=(), raid_key=None, now=None):
-    """주별 집계: records(레이드별), subs, alerts, views + 활성 사용자(해시) 수."""
+USAGE_LABEL = {"record": "📝 입장 기록", "add": "➕ 인원 추가", "subs": "🔔 알림 신청", "views": "📅 일정 조회"}
+
+
+def track(st, kind, users=(), raid_key=None, now=None, actor=None):
+    """주별 집계: records(레이드별), subs, alerts, views + 활성 사용자(해시) 수.
+    actor가 있으면 운영진용 사용 기록(누가·언제·무엇)도 남김 (최근 8주, 최대 3000건)."""
     now = now or now_ms()
+    if actor is not None:
+        lg = st.setdefault("raid", {}).setdefault("usage", [])
+        lg.append({"t": now, "u": str(actor), "k": kind, "r": raid_key})
+        cut = now - 56 * DAY
+        while lg and (lg[0]["t"] < cut or len(lg) > 3000):
+            lg.pop(0)
     stats = st.setdefault("raid", {}).setdefault("stats", {})
     wk = stats.setdefault(week_key(now), {"records": {}, "subs": 0, "alerts": 0, "views": 0, "users": []})
     if kind == "record":
@@ -201,7 +211,34 @@ def stats_text(cfg, now=None):
     return ("📊 **레이드 입장 기록 사용 현황** (나에게만 보임)\n"
             f"**이번 주** {line(this)}\n**지난주** {line(last)}\n"
             f"최근 {len(stats)}주 누적 기록 {sum(total.values())}건 · 지금 알림 대기 중인 🔔 {active_subs}개\n"
-            "-# 참여 인원 = 기록하거나 기록에 포함되거나 🔔·조회한 사람 수 (누구인지는 저장하지 않아요)")
+            "-# 참여 인원 = 기록하거나 기록에 포함되거나 🔔·조회한 사람 수 (누가 썼는지는 운영진이 /사용기록으로 확인할 수 있어요)")
+
+
+def usage_text(cfg, now=None, days=14):
+    """운영진 전용: 최근 N일 기능별 사용자 목록 (기록 로그 + 아직 남아 있는 파티 기록자)."""
+    now = now or now_ms()
+    _, r = _st()
+    per = {}
+    for e in r.get("usage", []):
+        if e["t"] >= now - days * DAY:
+            d = per.setdefault(e["u"], {})
+            d[e["k"]] = d.get(e["k"], 0) + 1
+            d["last"] = max(d.get("last", 0), e["t"])
+    older = {}
+    for p in r["parties"].values():
+        if p["by"] not in per:
+            older[p["by"]] = older.get(p["by"], 0) + 1
+    lines = [f"🔎 **최근 {days}일 사용 기록** (운영진만 보임)"]
+    for u, d in sorted(per.items(), key=lambda x: -x[1]["last"]):
+        acts = " ".join(f"{USAGE_LABEL[k]} {d[k]}" for k in USAGE_LABEL if k in d)
+        lines.append(f"<@{u}> {acts} · 마지막 {when(d['last'])}")
+    if len(lines) == 1:
+        lines.append("기록 없음 (이 기능은 업데이트 이후부터 기록돼요)")
+    if older:
+        lines.append("-# 사용 기록 도입 전 입장 기록자(현재 남은 파티): "
+                     + " ".join(f"<@{u}>×{n}" for u, n in older.items()))
+    lines.append("-# 알림 신청자는 현재 대기 중인 파티 카드에서도 볼 수 있어요. 기록은 8주 후 자동 삭제.")
+    return "\n".join(lines)[:1900]
 
 
 # ---------- 화면 ----------
@@ -314,7 +351,7 @@ BOARD_BUTTONS = [{"type": 1, "components": [
 
 def view(uid):
     st, _ = _st()
-    track(st, "views", [uid])
+    track(st, "views", [uid], actor=uid)
     bot.save_state(st)
 
 
@@ -375,7 +412,7 @@ def record(cfg, key, by, members, ch, at_text=None, now=None):
     pid = f"p{r['seq']}"
     p = {"raid": key, "at": at, "members": members, "by": str(by), "subs": [], "ch": str(ch), "sent": False}
     r["parties"][pid] = p
-    track(st, "record", [by] + ([] if members == "all" else members), key, now)
+    track(st, "record", [by] + ([] if members == "all" else members), key, now, actor=by)
     if not bot.DRY:
         if members != "all" and conf(cfg)[0].get("private_threads", True):
             tid = party_thread(cfg, key, at, members, ch)
@@ -502,7 +539,7 @@ def subscribe(cfg, pid, uid, on=True):
     subs = p.setdefault("subs", [])
     if on and uid not in subs:
         subs.append(uid)
-        track(st, "subs", [uid])
+        track(st, "subs", [uid], actor=uid)
     elif not on and uid in subs:
         subs.remove(uid)
     bot.save_state(st)
@@ -615,7 +652,8 @@ def add_members(cfg, pid, uid, roles, ids, now=None):
     if ok:
         p["members"].extend(ok)
         p["out"] = [u for u in p.get("out", []) if u not in ok]
-        track(st, "record", ok, p["raid"], now)
+        track(st, "record", ok, p["raid"], now, actor=uid)
+        r["usage"][-1]["k"] = "add"
         bot.save_state(st)
         if not bot.DRY:
             for u in ok:

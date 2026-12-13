@@ -138,6 +138,12 @@ async def cmd_stats(inter: discord.Interaction):
     await reply(inter, cool.stats_text, CFG)
 
 
+@tree.command(name="사용기록", description="(운영진) 누가 입장 기록·알림·일정 조회를 썼는지 최근 14일 (나에게만 보여요)", guild=GUILD)
+@app_commands.default_permissions(manage_guild=True)
+async def cmd_usage(inter: discord.Interaction):
+    await reply(inter, cool.usage_text, CFG)
+
+
 @tree.command(name="입장버튼", description="(운영진) 이 채널에 레이드 입장 기록 버튼판 올리기", guild=GUILD)
 @app_commands.default_permissions(manage_guild=True)
 async def cmd_panel(inter: discord.Interaction):
