@@ -51,7 +51,7 @@ def bot_token():
     return t
 
 
-def api(method, path, body=None, reason=None):
+def api(method, path, body=None, reason=None, wait429=True):
     headers = {
         "Authorization": "Bot " + bot_token(),
         "User-Agent": "DiscordBot (epilogue-ops, 1.0)",
@@ -72,6 +72,8 @@ def api(method, path, body=None, reason=None):
         except urllib.error.HTTPError as e:
             payload = e.read()
             if e.code == 429:
+                if not wait429:  # 스레드 이름 변경처럼 제한이 길 수 있는 호출은 기다리지 않고 포기
+                    raise RuntimeError(f"{method} {path} -> 429 요청 제한")
                 wait = float(json.loads(payload or b"{}").get("retry_after", 1))
                 time.sleep(wait + 0.2)
                 continue
@@ -337,15 +339,15 @@ def kst_str(ms):
     return f"{t.month}/{t.day} {t.hour:02d}:{t.minute:02d}"
 
 
-def thread_call(tid, method, path, body=None):
+def thread_call(tid, method, path, body=None, **kw):
     """보관(archived)된 포럼 글이면 보관을 풀고 한 번 더 시도."""
     try:
-        return api(method, path, body)
+        return api(method, path, body, **kw)
     except RuntimeError as e:
         if "50083" not in str(e):  # 50083 = 보관된 스레드
             raise
         api("PATCH", f"/channels/{tid}", {"archived": False})
-        return api(method, path, body)
+        return api(method, path, body, **kw)
 
 
 def dist_recipients(starter):
