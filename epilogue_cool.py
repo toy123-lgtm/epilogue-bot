@@ -1008,12 +1008,23 @@ DEFAULT_EXTRA = [
 
 
 def extras(cfg):
-    return {x["key"]: x for x in (cfg.get("extra_dist") or DEFAULT_EXTRA)}
+    """기타 분배글로 올릴 수 있는 콘텐츠. 입장 기록 레이드(자쿰·크림슨우드·두꺼비·말레이시아·네오도쿄…)를 먼저, 그다음 설정/기본 기타 목록
+    (길드대항전·웨딩파퀘·기타)을 붙임. 같은 key는 레이드가 우선."""
+    out = {k: {"key": k, "name": r["name"], "emoji": r.get("emoji", ""), "raid": True} for k, r in active(cfg).items()}
+    for x in (cfg.get("extra_dist") or DEFAULT_EXTRA):
+        out.setdefault(x["key"], x)
+    return out
 
 
 def extra_forum(cfg, key):
     """'기타' 이름이 든 분배금 포럼과 붙일 태그(미지급 + 콘텐츠 태그). 콘텐츠 태그는 이모지나 이름으로 찾음."""
     x = extras(cfg)[key]
+    if x.get("raid"):  # 레이드 콘텐츠는 그 레이드 분배금 포럼(없으면 기타 포럼)
+        f, tags = forum_for(cfg, key)
+        if f and len(tags) < 2:  # 맞는 콘텐츠 태그가 없으면 '기타' 태그 (예: 네오도쿄)
+            g = next((t["id"] for t in f.get("available_tags", []) if t["name"].strip() == "기타"), None)
+            tags = tags + ([g] if g else [])
+        return f, tags
     forums = [f for f in (bot.api("GET", f"/channels/{fid}")
                           for fid in (cfg.get("distribute", {}).get("forum_channel_ids") or cfg["forum_channel_ids"])) if f]
     f = next((f for f in forums if "기타" in f.get("name", "")), None)
