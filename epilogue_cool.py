@@ -1270,3 +1270,52 @@ def month_image(cfg, now=None, font_path=None, uid=None):
     buf = io.BytesIO()
     im.save(buf, "PNG")
     return buf.getvalue()
+
+
+# ---------- 소그룹 글 · 음성 후보 ----------
+
+def group_forums(cfg):
+    return {str(x) for x in (cfg.get("group", {}).get("forum_channel_ids") or [])}
+
+
+def group_members(cfg, tid, limit=24):
+    """소그룹-대화 글(스레드)에서 파티 후보를 모음: 첫 글에 태그된 사람 → 글쓴이 → 글에 댓글 단 사람 순서.
+    봇 제외, 중복 제거. 서버 멤버 인텐트 없이 메시지 조회만 씀. 못 읽으면 빈 목록."""
+    out = []
+
+    def add(u):
+        if u and not u.get("bot") and str(u["id"]) not in out:
+            out.append(str(u["id"]))
+    try:
+        first = bot.api("GET", f"/channels/{tid}/messages/{tid}") or {}
+    except RuntimeError as e:
+        bot.log(f"소그룹 첫 글 읽기 실패 ({str(e)[:80]})")
+        first = {}
+    for u in first.get("mentions") or []:
+        add(u)
+    add(first.get("author"))
+    try:
+        for m in reversed(bot.api("GET", f"/channels/{tid}/messages?limit=100") or []):
+            add(m.get("author"))
+    except RuntimeError as e:
+        bot.log(f"소그룹 댓글 읽기 실패 ({str(e)[:80]})")
+    return out[:limit]
+
+
+def group_buttons(cfg):
+    return {"type": 1, "components": [
+        {"type": 2, "style": 1, "custom_id": "grp:rec", "label": "이 멤버로 입장 기록", "emoji": {"name": "🗓️"}},
+        {"type": 2, "style": 2, "custom_id": "grp:xd", "label": "이 멤버로 기타 분배글", "emoji": {"name": "💰"}}]}
+
+
+def group_intro(cfg, tid):
+    """새 소그룹 글에 봇이 자동으로 다는 안내+버튼. 반환: 성공 여부."""
+    body = {"content": "🧵 **파티가 정해지면 버튼 한 번으로 시작하세요.** 이 글에 태그한 사람·댓글 단 사람이 후보로 자동으로 채워지고, "
+                       "확인 화면에서 빼고 더할 수 있어요.\n-# 후보는 누르는 시점 기준이라 나중에 사람이 늘어도 돼요. 누른 사람에게만 보여요.",
+            "components": [group_buttons(cfg)], "allowed_mentions": {"parse": []}}
+    try:
+        bot.thread_call(tid, "POST", f"/channels/{tid}/messages", body)
+        return True
+    except RuntimeError as e:
+        bot.log(f"소그룹 안내 버튼 달기 실패 ({str(e)[:100]})")
+        return False

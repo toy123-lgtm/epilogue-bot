@@ -135,5 +135,11 @@
         "hidden": true
       }
     ]
+  },
+  "group": {
+    "forum_channel_ids": [
+      "1574011858736779285"
+    ],
+    "record_channel_id": "1565357613644914830"
   }
 }

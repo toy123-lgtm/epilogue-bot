@@ -8,6 +8,8 @@
 - 입장 카드 [🎲 아이템 추첨] / /추첨 : 나누기 어려운 드랍템을 파티원(또는 고른 사람) 중 무작위로 뽑아 결과를 모두 보이게 게시
 - 레이드 입장 기록: 버튼판에서 파티 단위 기록 → 재입장 가능 시각에 채널 알림(🔔 누른 사람만 멘션, DM 없음),
   자동 갱신 주간 일정표(/일정표), /쿨타임, /달력, /입장버튼
+- 소그룹-대화 새 글마다 봇이 [이 멤버로 입장 기록]·[이 멤버로 기타 분배글] 버튼을 자동으로 달고, 글에 태그된 사람·댓글 단 사람을 후보로 미리 채움.
+  입장 기록 화면의 [🔊 음성채널 사람 불러오기]는 접속자를 후보로 채우고 구경꾼은 빼서 확정 (음성 상태 인텐트 사용)
 - 기존 epilogue_bot.py auto 작업을 2분마다 실행, 새 분배금 글·가입 인증 반응은 바로 처리
 
 실행: python epilogue_live.py epilogue_config.json
@@ -39,6 +41,7 @@ WORKER = ThreadPoolExecutor(max_workers=1)
 intents = discord.Intents.none()
 intents.guilds = True            # 포럼 새 글(thread_create)
 intents.guild_reactions = True   # 가입-인증 반응
+intents.voice_states = True      # 음성채널 접속자 후보 (비특권 인텐트, 개발자 포털 설정 불필요)
 client = discord.Client(intents=intents)
 tree = app_commands.CommandTree(client)
 GUILD = discord.Object(id=int(CFG["guild_id"]))
@@ -174,12 +177,82 @@ class PickView(discord.ui.View):
                                     custom_id=f"raid:who:{key}")
         btn = discord.ui.Button(label="나 혼자 기록", style=discord.ButtonStyle.secondary, row=1,
                                 custom_id=f"raid:solo:{key}")
-        for it in (sel, btn):
+        vc = discord.ui.Button(label="음성채널 사람 불러오기", emoji="🔊", style=discord.ButtonStyle.primary, row=1,
+                               custom_id=f"raid:voice:{key}")
+        for it in (sel, vc, btn):
             it.callback = self.noop
             self.add_item(it)
 
     async def noop(self, inter):  # 실제 처리는 on_interaction → on_raid_button
         pass
+
+
+# ---------- 후보를 미리 채워 두고 확인만 하는 화면 (소그룹 글 버튼·음성 접속자) ----------
+# 사람 목록은 메모리에만 보관 (1시간). 봇이 재시작되면 '만료' 안내가 나가고 버튼을 다시 누르면 돼요.
+PICKS = {}
+
+
+def new_pick(uid, ids, mode, raid=None):
+    now = time.time()
+    for k in [k for k, v in PICKS.items() if now - v["ts"] > 3600]:
+        PICKS.pop(k)
+    token = format(int.from_bytes(__import__("os").urandom(4), "big"), "x")
+    PICKS[token] = {"by": str(uid), "ids": [str(i) for i in ids], "mode": mode, "raid": raid, "ts": now}
+    return token
+
+
+def pick_view(token):
+    """미리 채운 사람 고르기(빼고 더하기) + 한 번에 확정하는 버튼. 레이드를 이미 골랐으면 [✅ 이대로 기록] 하나, 아니면 레이드 버튼들."""
+    st = PICKS[token]
+    v = discord.ui.View(timeout=None)
+    defaults = [discord.Object(id=int(u)) for u in st["ids"][:24]]
+    v.add_item(discord.ui.UserSelect(placeholder="빼거나 더할 사람 고르기 (나는 자동 포함)", min_values=0, max_values=24,
+                                     default_values=defaults, custom_id=f"gp:sel:{token}"))
+    if st["mode"] == "rec" and st["raid"]:
+        v.add_item(discord.ui.Button(label="이대로 기록", emoji="✅", style=discord.ButtonStyle.success, row=1,
+                                     custom_id=f"gp:go:{token}:{st['raid']}"))
+    elif st["mode"] == "rec":
+        for k, r in cool.active(CFG).items():
+            v.add_item(discord.ui.Button(label=r["name"], emoji=r["emoji"] or None, style=discord.ButtonStyle.primary, row=1,
+                                         custom_id=f"gp:go:{token}:{k}"))
+    else:
+        for k, x in cool.extras(CFG).items():
+            v.add_item(discord.ui.Button(label=x["name"], emoji=x["emoji"] or None, style=discord.ButtonStyle.primary, row=1,
+                                         custom_id=f"gp:xd:{token}:{k}"))
+    return v
+
+
+def pick_text(token, head):
+    ids = PICKS[token]["ids"]
+    who = " ".join(f"<@{u}>" for u in ids) if ids else "(후보가 없어요. 아래에서 골라 주세요)"
+    return f"{head}\n후보 {len(ids)}명: {who}\n-# 빠질 사람은 아래에서 빼고, 맞으면 바로 버튼을 눌러 주세요."
+
+
+def voice_candidates(inter):
+    """누른 사람이 있는 음성채널 접속자(봇·본인 제외). 안 들어가 있으면 사람이 2명 이상인 음성채널이 딱 하나일 때 그곳. (채널 이름, [id])."""
+    uid = inter.user.id
+    chans = [c for c in (inter.guild.voice_channels if inter.guild else [])]
+    mine = next((c for c in chans if uid in c.voice_states), None)
+    if not mine:
+        busy = [c for c in chans if len(c.voice_states) >= 2]
+        mine = busy[0] if len(busy) == 1 else None
+    if not mine:
+        return None, []
+    return mine.name, [str(m) for m in mine.voice_states if m != uid]
+
+
+async def drop_bots(guild, ids):
+    """음악봇 등 봇 제외. 캐시에 없으면 사용자 정보를 조회해 확인(조회 실패 시 사람으로 간주)."""
+    async def human(i):
+        m = guild.get_member(int(i)) or client.get_user(int(i))
+        if m is None:
+            try:
+                m = await client.fetch_user(int(i))
+            except discord.HTTPException:
+                return True
+        return not m.bot
+    flags = await asyncio.gather(*(human(i) for i in ids))
+    return [i for i, ok in zip(ids, flags) if ok]
 
 
 class AddView(discord.ui.View):
@@ -425,6 +498,15 @@ async def on_raid_button(inter, cid):
         return await pick_done(inter, arg, [u for u in ids if u not in bots])
     if act == "solo":
         return await pick_done(inter, arg, [])
+    if act == "voice":
+        name, ids = voice_candidates(inter)
+        ids = await drop_bots(inter.guild, ids) if ids else []
+        if not name or not ids:
+            return await inter.response.send_message(
+                "음성채널에서 같이 있는 사람을 못 찾았어요. 음성채널에 들어가 있거나, 위에서 직접 골라 주세요.", ephemeral=True)
+        token = new_pick(uid, ids, "rec", arg)
+        return await inter.response.edit_message(
+            content=pick_text(token, f"🔊 **{name}**에 있는 사람을 불러왔어요. 구경만 하러 온 사람은 빼 주세요."), view=pick_view(token))
     if act == "add":
         return await inter.response.send_message("파티에 추가할 사람을 골라 주세요. 스레드에 초대되고 카드·다시 입장 가능 시각에 반영돼요.",
                                                  view=AddView(arg), ephemeral=True)
@@ -456,6 +538,49 @@ async def on_raid_button(inter, cid):
         return await reply(inter, cool.my_week, CFG, uid)
 
 
+async def on_group_button(inter, cid):
+    """소그룹-대화 글의 [이 멤버로 …] 버튼(grp:)과 미리 채운 확인 화면(gp:)."""
+    parts = cid.split(":")
+    uid = str(inter.user.id)
+    if parts[0] == "grp":
+        await inter.response.defer(ephemeral=True, thinking=True)
+        ids = [u for u in await work(cool.group_members, CFG, str(inter.channel_id)) if u != uid]
+        mode = "rec" if parts[1] == "rec" else "xd"
+        token = new_pick(uid, ids, mode)
+        head = ("🗓️ **어느 레이드에 입장했나요?**" if mode == "rec" else "💰 **어떤 분배금인가요?**")
+        return await inter.followup.send(pick_text(token, head), view=pick_view(token), ephemeral=True, allowed_mentions=NONE)
+    _, act, token = parts[:3]
+    st = PICKS.get(token)
+    if not st or st["by"] != uid:
+        return await inter.response.send_message(
+            "이 화면은 만료됐어요. 버튼을 다시 눌러 주세요." if not st else "만든 사람만 쓸 수 있는 화면이에요.", ephemeral=True)
+    if act == "sel":
+        res = ((inter.data or {}).get("resolved") or {}).get("users", {})
+        st["ids"] = [str(u) for u in (inter.data or {}).get("values", []) if not res.get(str(u), {}).get("bot")]
+        return await inter.response.defer()
+    key = parts[3]
+    if act == "go":
+        await inter.response.edit_message(content="기록 중…", view=None)
+        ch = str(inter.channel_id)  # 파티 스레드는 이 채널 아래에 만들어짐
+        rec = str(CFG.get("group", {}).get("record_channel_id") or "")
+        if rec and str(getattr(inter.channel, "parent_id", "")) in cool.group_forums(CFG):
+            ch = rec  # 포럼 글 안에서는 스레드를 또 만들 수 없어서 파티-공지 채널에 기록
+        try:
+            ok, note = await work(cool.record, CFG, key, uid, st["ids"], ch)
+        except Exception as e:
+            logging.exception("입장 기록 실패")
+            note = f"기록 중 오류가 났어요: {str(e)[:150]}"
+        PICKS.pop(token, None)
+        return await inter.edit_original_response(content=note)
+    if act == "xd":
+        ids = list(st["ids"])
+
+        async def submit(minter, fields):
+            await reply(minter, cool.extra_post, CFG, key, str(minter.user.id), ids, fields)
+            PICKS.pop(token, None)
+        return await inter.response.send_modal(PostModal("", {}, submit))
+
+
 @client.event
 async def on_interaction(inter: discord.Interaction):
     if inter.type != discord.InteractionType.component:
@@ -466,6 +591,12 @@ async def on_interaction(inter: discord.Interaction):
             return await on_raid_button(inter, cid)
         except Exception as e:  # 어떤 오류든 누른 사람에게 짧게 알림 ('생각 중…'으로 남지 않게)
             logging.exception("레이드 버튼 처리 실패")
+            return await safe_send(inter, f"처리 중 오류가 났어요: {str(e)[:150]}")
+    if cid.startswith(("grp:", "gp:")):
+        try:
+            return await on_group_button(inter, cid)
+        except Exception as e:
+            logging.exception("소그룹 버튼 처리 실패")
             return await safe_send(inter, f"처리 중 오류가 났어요: {str(e)[:150]}")
     if cid.startswith("xdist:who:"):
         return await on_extra_pick(inter, cid.split(":", 2)[2])
@@ -518,6 +649,10 @@ def raw_view(rows):
 
 @client.event
 async def on_thread_create(thread: discord.Thread):
+    if str(thread.parent_id) in cool.group_forums(CFG):  # 소그룹-대화 새 글: 입장 기록·분배글 버튼 자동으로 달기
+        await asyncio.sleep(2)  # 첫 글이 다 올라올 때까지 잠깐 대기
+        await work(cool.group_intro, CFG, str(thread.id))
+        return
     forums = set(CFG.get("distribute", {}).get("forum_channel_ids") or CFG["forum_channel_ids"])
     if str(thread.parent_id) in forums:
         pending.add("distribute")
