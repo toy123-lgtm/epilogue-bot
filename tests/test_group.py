@@ -80,3 +80,17 @@ class PickViewTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExtrasListTest(unittest.TestCase):
+    def test_raids_first_then_extras_without_duplicates(self):
+        cfg = {}
+        keys = list(cool.extras(cfg))
+        self.assertEqual(keys[:5], ["zakum", "cwk", "toad", "malay", "neotokyo"])
+        self.assertEqual(keys[5:], ["war", "wedding", "etc"])
+        self.assertTrue(cool.extras(cfg)["zakum"]["raid"])
+        self.assertNotIn("horntail", keys)  # 숨김 레이드 제외
+
+    def test_raid_content_uses_raid_forum(self):
+        with mock.patch.object(cool, "forum_for", lambda cfg, key: ({"id": "f", "name": key}, ["t"])):
+            self.assertEqual(cool.extra_forum({}, "zakum")[1], ["t"])

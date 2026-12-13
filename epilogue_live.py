@@ -216,8 +216,9 @@ def pick_view(token):
             v.add_item(discord.ui.Button(label=r["name"], emoji=r["emoji"] or None, style=discord.ButtonStyle.primary, row=1,
                                          custom_id=f"gp:go:{token}:{k}"))
     else:
-        for k, x in cool.extras(CFG).items():
-            v.add_item(discord.ui.Button(label=x["name"], emoji=x["emoji"] or None, style=discord.ButtonStyle.primary, row=1,
+        for i, (k, x) in enumerate(cool.extras(CFG).items()):  # 한 줄에 5개까지 → 자주 쓰는 레이드가 위 줄, 기타가 아래 줄
+            v.add_item(discord.ui.Button(label=x["name"], emoji=x["emoji"] or None, row=1 + i // 5,
+                                         style=discord.ButtonStyle.primary if x.get("raid") else discord.ButtonStyle.secondary,
                                          custom_id=f"gp:xd:{token}:{k}"))
     return v
 
