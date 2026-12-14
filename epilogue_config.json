@@ -63,7 +63,7 @@
   ],
   "poll": {
     "enabled": true,
-    "channel_name": "일정-신청",
+    "channel_name": "혼테일 일정 투표",
     "duration_hours": 72,
     "mention_role_id": "1506563792421523546"
   },
