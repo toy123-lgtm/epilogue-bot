@@ -588,3 +588,82 @@ class GuestAndClickTest(Base):
         self.assertEqual(self.d.calls, [])
         self.assertIn("✅ **용병철수** (외부)", body["content"])
         self.assertFalse(bot.dist_click(self.cfg, tid, mid, slot, "20", [])[0])
+
+
+class ArchiveDoneTest(Base):
+    def finish(self, tid):
+        mid = self.checklist(tid)
+        self.d.react(tid, mid, "🇦", AUTHOR)
+        bot.distribute(self.cfg)
+        self.assertTrue(self.st()[tid]["complete"])
+
+    def set_done_ago(self, tid, hours):
+        with open(self.state, encoding="utf-8") as f:
+            s = json.load(f)
+        s["dist"]["threads"][tid]["done_at"] -= int(hours * 3600000)
+        with open(self.state, "w", encoding="utf-8") as f:
+            json.dump(s, f)
+
+    def test_archives_after_delay_only(self):
+        self.cfg["distribute"] = {"archive_done_hours": 24}
+        tid = self.d.post([user("20")])
+        bot.distribute(self.cfg)
+        bot.archive_done(self.cfg)
+        self.assertFalse(self.d.threads[tid]["archived"])  # 아직 미완료
+        self.finish(tid)
+        bot.archive_done(self.cfg)
+        self.assertFalse(self.d.threads[tid]["archived"])  # 완료 직후엔 그대로
+        self.set_done_ago(tid, 25)
+        bot.archive_done(self.cfg)
+        self.assertTrue(self.d.threads[tid]["archived"])
+        self.assertTrue(self.st()[tid]["archived"])
+        self.assertEqual(self.notes, [])  # 알림·메시지 없음
+        self.assertFalse(any(m == "POST" and p.endswith("/messages") and p.startswith(f"/channels/{tid}")
+                             for m, p in self.d.calls[-3:]))
+
+    def test_off_by_default(self):
+        tid = self.d.post([user("20")])
+        bot.distribute(self.cfg)
+        self.finish(tid)
+        self.set_done_ago(tid, 100)
+        bot.archive_done(self.cfg)
+        self.assertFalse(self.d.threads[tid]["archived"])
+
+    def test_group_thread_waits_for_all_posts(self):
+        self.cfg["distribute"] = {"archive_done_hours": 1}
+        a, b = self.d.post([user("20")]), self.d.post([user("21")])
+        grp = self.d.new_id()
+        self.d.threads[grp] = {"id": grp, "parent_id": "77", "applied_tags": [], "archived": False}
+        bot.distribute(self.cfg)
+        s = bot.load_state()
+        s["raid"] = {"parties": {"p1": {"src": grp, "post": a}, "p2": {"src": grp, "post": b}}}
+        bot.save_state(s)
+        self.finish(a)
+        self.set_done_ago(a, 5)
+        bot.archive_done(self.cfg)
+        self.assertTrue(self.d.threads[a]["archived"])
+        self.assertFalse(self.d.threads[grp]["archived"])  # 두 번째 분배글이 아직
+        self.finish(b)
+        self.set_done_ago(b, 5)
+        bot.archive_done(self.cfg)
+        self.assertTrue(self.d.threads[grp]["archived"])
+        bot.archive_done(self.cfg)  # 다시 돌려도 중복 호출 없음
+        self.assertEqual(bot.load_state()["dist"]["archived_src"], [grp])
+
+    def test_permission_error_warns_once_and_backs_off(self):
+        self.cfg["distribute"] = {"archive_done_hours": 1}
+        tid = self.d.post([user("20")])
+        bot.distribute(self.cfg)
+        self.finish(tid)
+        self.set_done_ago(tid, 5)
+        orig = self.d.__call__
+
+        def deny(method, path, body=None, reason=None):
+            if method == "PATCH" and body == {"archived": True}:
+                raise RuntimeError("PATCH -> 403 Missing Permissions")
+            return orig(method, path, body, reason)
+        with mock.patch.object(bot, "api", deny):
+            bot.archive_done(self.cfg)
+            bot.archive_done(self.cfg)
+        self.assertEqual(len(self.notes), 1)
+        self.assertFalse(self.d.threads[tid]["archived"])

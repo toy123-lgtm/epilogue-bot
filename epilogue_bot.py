@@ -6,6 +6,7 @@
   audit  = 감사 로그에서 수동 역할 변경(길드원/손님)을 찾아 로그 채널에 기록
   distribute = 분배금 포럼 새 글의 멘션 대상자별 체크리스트(반응으로 체크, 전원 완료 시 '완료' 태그) (auto에 포함)
   autoclose = 올라온 지 14일 지난 미지급/일부지급 글을 완료 태그로 바꾸고 안내 (auto에 포함, 6시간마다)
+  archive = 분배 완료(전원 ✅) 후 N시간 지난 분배글과 그 글을 만든 소그룹 글을 조용히 보관 (auto에 포함)
   distcheck = 분배금 포럼의 봇 권한·완료 태그 점검 (읽기만 함)
   backfill = 이미 올라와 있는 미지급 글(14일 이내)에도 체크리스트 달기 (1회성)
   unpaid = 분배금 포럼의 미지급 글 목록 게시
@@ -427,6 +428,8 @@ def dist_finish(cfg, rec, tid, now, forum_cache):
     if complete != bool(rec.get("complete")):
         rec["complete"] = complete
         rec["done_at"] = now if complete else None
+        if not complete:
+            rec.pop("archived", None)
         changed = True
         log(f"{tid}: 분배 {'완료' if complete else '완료 취소'}")
     if complete != bool(rec.get("tagged")):  # 태그 변경이 실패했으면 다음 실행 때 다시 시도
@@ -988,6 +991,63 @@ def autoclose(cfg, force=False):
     if events and not DRY:
         notify(cfg, f"⏰ **오래된 미지급 글 자동 완료** ({days:g}일 경과, {len(events)}건)\n"
                     + "\n".join(f"- <#{x}>" for x in events))
+    save_state(st)
+
+
+def archive_done(cfg):
+    """분배가 끝난 글(전원 ✅ 후 N시간)과, 그 글을 만든 소그룹-대화 글을 보관(archived) 처리.
+    조용히 보관만 함(메시지·알림 없음). 누가 글에 새로 쓰면 디스코드가 자동으로 보관을 풀어 줌.
+    소그룹 글은 거기서 만든 분배글이 전부 끝났을 때만. 완료가 취소되면 다시 보관하지 않음."""
+    hours = float(cfg.get("distribute", {}).get("archive_done_hours", 0))
+    if not hours:
+        return
+    st = load_state()
+    d = st.setdefault("dist", {})
+    d.setdefault("archived_src", [])
+    recs = d.get("threads", {})
+    now = int(time.time() * 1000)
+    ready = {tid for tid, r in recs.items()
+             if r.get("complete") and r.get("done_at") and now - r["done_at"] >= hours * 3600000}
+    src = {}  # 소그룹 글 -> 거기서 만든 분배글들
+    for p in (st.get("raid", {}).get("parties") or {}).values():
+        if p.get("src") and p.get("post"):
+            src.setdefault(p["src"], set()).add(p["post"])
+    for tid, x in (st.get("xdist") or {}).items():
+        if x.get("src"):
+            src.setdefault(x["src"], set()).add(tid)
+    if now - d.get("archive_fail_at", 0) < 3600000:  # 실패(권한 등) 뒤에는 1시간 쉬고 다시 시도
+        return
+    todo = [t for t in ready if not recs[t].get("archived")]
+    todo += [s for s, tids in src.items() if tids <= ready and s not in d["archived_src"]]
+    if not todo:
+        return
+    done, failed = 0, 0
+    for tid in todo[:int(cfg.get("distribute", {}).get("archive_per_run", 10))]:
+        log(f"{tid}: 분배 끝난 글 보관")
+        try:
+            if not DRY:
+                th = api("GET", f"/channels/{tid}")
+                if th and not (th.get("thread_metadata") or {}).get("archived"):
+                    api("PATCH", f"/channels/{tid}", {"archived": True})
+        except RuntimeError as e:
+            failed += 1
+            d["archive_fail_at"] = now
+            log(f"{tid}: 보관 실패 ({str(e)[:100]})")
+            if " 403 " in str(e) and not d.get("archive_warned"):
+                d["archive_warned"] = True
+                notify(cfg, "⚠️ 분배가 끝난 글을 보관하지 못했어요. 에필로그 봇 역할에 해당 포럼의 "
+                            "**포스트 관리하기** 권한이 있는지 확인해 주세요.")
+            continue
+        done += 1
+        if tid in recs:
+            recs[tid]["archived"] = True
+        else:
+            d["archived_src"].append(tid)
+    d["archived_src"] = d["archived_src"][-300:]
+    if not failed:
+        d.pop("archive_warned", None)
+        d.pop("archive_fail_at", None)
+    log(f"archive 완료: {done}건 보관")
     save_state(st)
 
 
@@ -1589,7 +1649,7 @@ def selftest(cfg):
 
 def main():
     from datetime import datetime, timezone
-    tasks = ("verify", "audit", "distribute", "autoclose", "distcheck", "backfill", "unpaid", "poll", "suggest", "remind", "check", "selftest", "cleanup", "auto")
+    tasks = ("verify", "audit", "distribute", "autoclose", "archive", "distcheck", "backfill", "unpaid", "poll", "suggest", "remind", "check", "selftest", "cleanup", "auto")
     if len(sys.argv) < 2 or sys.argv[1] not in tasks:
         sys.exit("사용법: python epilogue_bot.py verify|audit|distribute|unpaid|poll|suggest|remind|check|auto [config.json]")
     with open(sys.argv[2] if len(sys.argv) > 2 else "config.json", encoding="utf-8") as f:
@@ -1650,6 +1710,8 @@ def run_task(cfg, task):
         run("distribute", distribute)
     if task in ("autoclose", "auto"):  # 직접 실행하면 6시간 대기 없이 바로 확인
         run("autoclose", lambda c: autoclose(c, force=task == "autoclose"))
+    if task in ("archive", "auto"):
+        run("archive", archive_done)
     now = datetime.now(timezone.utc)
     today = now.strftime("%Y-%m-%d")
     st = load_state()
