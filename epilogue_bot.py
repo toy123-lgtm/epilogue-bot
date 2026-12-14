@@ -1510,6 +1510,40 @@ def posted_recently(cfg, kind, hours=20):
     return False
 
 
+def cleanup(cfg, delete=False):
+    """운영진 로그 채널에서 봇이 쓴 '에필로그 봇 오류' 알림만 찾아 정리 (기본은 개수만 세는 드라이런).
+    실제 삭제는 --delete 와 DRY_RUN=false 가 둘 다 있어야 함. 14일 안 글은 일괄, 그 이전은 하나씩 삭제."""
+    ch = cfg.get("log_channel_id") or cfg.get("report_channel_id")
+    me = api("GET", "/users/@me")["id"]
+    mark = "⚠️ **에필로그 봇 오류**"
+    hits, before = [], None
+    for _ in range(100):  # 최대 1만 개 확인
+        q = f"/channels/{ch}/messages?limit=100" + (f"&before={before}" if before else "")
+        msgs = api("GET", q) or []
+        if not msgs:
+            break
+        hits += [m["id"] for m in msgs if m["author"]["id"] == me and (m.get("content") or "").startswith(mark)]
+        before = msgs[-1]["id"]
+        if len(msgs) < 100:
+            break
+    cutoff = (time.time() - 13.5 * 86400) * 1000  # 일괄 삭제 한도(14일)보다 여유 있게
+    fresh = [i for i in hits if snow_ms(i) >= cutoff]
+    old = [i for i in hits if snow_ms(i) < cutoff]
+    print(f"오류 알림 {len(hits)}개 (14일 이내 {len(fresh)}개 일괄, 그 이전 {len(old)}개 개별)", flush=True)
+    if not delete or DRY:
+        print("드라이런: 아무것도 지우지 않았습니다. 지우려면 --delete 와 DRY_RUN=false 가 필요합니다.", flush=True)
+        return
+    for i in range(0, len(fresh), 100):
+        part = fresh[i:i + 100]
+        if len(part) == 1:
+            api("DELETE", f"/channels/{ch}/messages/{part[0]}")
+        else:
+            api("POST", f"/channels/{ch}/messages/bulk-delete", {"messages": part})
+    for i in old:
+        api("DELETE", f"/channels/{ch}/messages/{i}")
+    print(f"삭제 완료: {len(hits)}개", flush=True)
+
+
 def selftest(cfg):
     """시크릿 연결 시험. 출석 시트는 이미 있는 회차 날짜로 보내 'exists'만 확인(시트 변경 없음),
     고장 알림 웹훅은 시험 메시지 1개 전송. 주소는 출력하지 않음."""
@@ -1555,7 +1589,7 @@ def selftest(cfg):
 
 def main():
     from datetime import datetime, timezone
-    tasks = ("verify", "audit", "distribute", "autoclose", "distcheck", "backfill", "unpaid", "poll", "suggest", "remind", "check", "selftest", "auto")
+    tasks = ("verify", "audit", "distribute", "autoclose", "distcheck", "backfill", "unpaid", "poll", "suggest", "remind", "check", "selftest", "cleanup", "auto")
     if len(sys.argv) < 2 or sys.argv[1] not in tasks:
         sys.exit("사용법: python epilogue_bot.py verify|audit|distribute|unpaid|poll|suggest|remind|check|auto [config.json]")
     with open(sys.argv[2] if len(sys.argv) > 2 else "config.json", encoding="utf-8") as f:
@@ -1598,6 +1632,9 @@ def run_task(cfg, task):
         return
     if task == "selftest":
         selftest(cfg)
+        return
+    if task == "cleanup":
+        cleanup(cfg, delete="--delete" in sys.argv)
         return
     if task == "distcheck":
         distcheck(cfg)
