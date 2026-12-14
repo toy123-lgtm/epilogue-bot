@@ -1131,8 +1131,13 @@ def poll_channel(cfg):
     key = pc.get("channel_name", "일정-신청")
     chans = api("GET", f"/guilds/{cfg['guild_id']}/channels") or []
     hit = [c for c in chans if c.get("type") == 0 and key in c.get("name", "")]
+    if len(hit) > 1:  # 이름이 정확히 같은 채널이 하나면 그쪽을 씀 (예: '일정-신청-로그'와 구분)
+        exact = [c for c in hit if c.get("name") == key]
+        if len(exact) == 1:
+            hit = exact
     if len(hit) != 1:
-        raise RuntimeError(f"투표 채널 '{key}'을(를) {len(hit)}개 찾음. 설정의 poll.channel_id를 지정해 주세요.")
+        names = ", ".join(f"{c['name']}({c['id']})" for c in hit)
+        raise RuntimeError(f"투표 채널 '{key}'을(를) {len(hit)}개 찾음: {names}. 설정의 poll.channel_id를 지정해 주세요.")
     return hit[0]["id"]
 
 
@@ -1575,8 +1580,15 @@ def run_task(cfg, task):
         except Exception as e:  # 한 작업이 실패해도 다음 작업은 계속, 오류는 로그 채널에 남김
             e.notified = True
             errors.append(e)
-            try:
-                notify(cfg, f"⚠️ **에필로그 봇 오류** ({name}): {str(e)[:500]}")
+            try:  # 같은 오류는 24시간에 한 번만 알림 (매 실행마다 반복 방지)
+                sig = f"{name}:{str(e)[:200]}"
+                st = load_state()
+                seen = st.setdefault("err_seen", {})
+                if time.time() - seen.get(sig, 0) >= 24 * 3600:
+                    notify(cfg, f"⚠️ **에필로그 봇 오류** ({name}): {str(e)[:500]}")
+                    if not DRY:
+                        seen[sig] = time.time()
+                        save_state(st)
             except Exception:
                 pass
             return False
