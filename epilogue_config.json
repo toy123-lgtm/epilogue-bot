@@ -51,6 +51,7 @@
     "done_tag_keyword": "완료",
     "keep_done_days": 3,
     "auto_complete_days": 14,
+    "archive_done_hours": 24,
     "max_age_days": 30,
     "buttons": true
   },

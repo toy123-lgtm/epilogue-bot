@@ -387,7 +387,7 @@ def left(ms):
 
 # ---------- 기록 ----------
 
-def record(cfg, key, by, members, ch, at_text=None, now=None):
+def record(cfg, key, by, members, ch, at_text=None, now=None, src=None):
     """파티 입장 기록 + 채널에 카드 게시. (성공 여부, 누른 사람에게만 보일 안내)"""
     if key not in active(cfg):
         return False, "모르는 레이드예요."
@@ -411,6 +411,8 @@ def record(cfg, key, by, members, ch, at_text=None, now=None):
     r["seq"] += 1
     pid = f"p{r['seq']}"
     p = {"raid": key, "at": at, "members": members, "by": str(by), "subs": [], "ch": str(ch), "sent": False}
+    if src:
+        p["src"] = str(src)  # 소그룹-대화 글: 분배가 끝나면 같이 보관
     r["parties"][pid] = p
     track(st, "record", [by] + ([] if members == "all" else members), key, now, actor=by)
     if not bot.DRY:
@@ -1050,7 +1052,7 @@ EDIT_BTN = [{"type": 1, "components": [
     {"type": 2, "style": 2, "custom_id": "xdist:edit", "label": "내용 고치기", "emoji": {"name": "✏️"}}]}]
 
 
-def extra_post(cfg, key, uid, members, fields, now=None):
+def extra_post(cfg, key, uid, members, fields, now=None, src=None):
     """/기타분배: 고른 사람(나 제외)을 받을 사람으로 기타-분배금 포럼에 글. 계산기·체크리스트는 입장 카드와 같음."""
     if key not in extras(cfg):
         return "모르는 콘텐츠예요."
@@ -1072,6 +1074,8 @@ def extra_post(cfg, key, uid, members, fields, now=None):
     if err:
         return err
     st.setdefault("xdist", {})[tid] = {"key": key, "by": uid, "others": others, "f": fields, "day": day}
+    if src:
+        st["xdist"][tid]["src"] = str(src)
     for old in sorted(st["xdist"], key=int)[:-200]:  # 최근 200개만 보관
         st["xdist"].pop(old)
     bot.save_state(st)

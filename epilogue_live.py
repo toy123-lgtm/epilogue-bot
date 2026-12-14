@@ -463,7 +463,7 @@ async def on_extra_pick(inter, key):
     ids = [str(u) for u in data.get("values", []) if str(u) not in bots]
 
     async def submit(minter, fields):
-        await reply(minter, cool.extra_post, CFG, key, str(minter.user.id), ids, fields)
+        await reply(minter, lambda *a: cool.extra_post(*a, src=src), CFG, key, str(minter.user.id), ids, fields)
     await inter.response.send_modal(PostModal("", {}, submit))
 
 
@@ -564,10 +564,12 @@ async def on_group_button(inter, cid):
         await inter.response.edit_message(content="기록 중…", view=None)
         ch = str(inter.channel_id)  # 파티 스레드는 이 채널 아래에 만들어짐
         rec = str(CFG.get("group", {}).get("record_channel_id") or "")
+        src = None
         if rec and str(getattr(inter.channel, "parent_id", "")) in cool.group_forums(CFG):
             ch = rec  # 포럼 글 안에서는 스레드를 또 만들 수 없어서 파티-공지 채널에 기록
+            src = str(inter.channel_id)
         try:
-            ok, note = await work(cool.record, CFG, key, uid, st["ids"], ch)
+            ok, note = await work(lambda: cool.record(CFG, key, uid, st["ids"], ch, src=src))
         except Exception as e:
             logging.exception("입장 기록 실패")
             note = f"기록 중 오류가 났어요: {str(e)[:150]}"
@@ -575,6 +577,8 @@ async def on_group_button(inter, cid):
         return await inter.edit_original_response(content=note)
     if act == "xd":
         ids = list(st["ids"])
+        src = (str(inter.channel_id)
+               if str(getattr(inter.channel, "parent_id", "")) in cool.group_forums(CFG) else None)
 
         async def submit(minter, fields):
             await reply(minter, cool.extra_post, CFG, key, str(minter.user.id), ids, fields)
