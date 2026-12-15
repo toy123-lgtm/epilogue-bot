@@ -590,9 +590,11 @@ async def on_group_button(inter, cid):
 class ConfessModal(discord.ui.Modal):
     """대나무숲 입력창. 실명 공개 확률을 입력창 제목·안내에 항상 보여줌."""
 
-    def __init__(self):
+    def __init__(self, parent=None):
         pct = confess.conf(CFG)["reveal_pct"]
-        super().__init__(title="🎋 대나무숲 (익명, 단 %d%% 확률로 실명 공개)" % pct)
+        self.parent = parent
+        super().__init__(title=("💬 #%s 답글 (익명, 단 %d%% 실명 공개)" % (parent, pct)) if parent
+                         else "🎋 대나무숲 (익명, 단 %d%% 확률로 실명 공개)" % pct)
         self.body = discord.ui.TextInput(
             label="내용 (%d%% 확률로 작성자 이름이 공개돼요)" % pct, style=discord.TextStyle.paragraph,
             placeholder="기본은 익명이지만 운수 나쁘면 이름이 공개돼요. 악용 시 운영진은 작성자를 확인할 수 있어요.",
@@ -600,7 +602,7 @@ class ConfessModal(discord.ui.Modal):
         self.add_item(self.body)
 
     async def on_submit(self, inter):
-        await reply(inter, confess.submit, CFG, str(inter.user.id), str(self.body.value))
+        await reply(inter, confess.submit, CFG, str(inter.user.id), str(self.body.value), self.parent)
 
 
 @tree.command(name="대나무숲", description="대나무숲에 글 쓰기 (기본 익명, 일정 확률로 작성자 공개)", guild=GUILD)
@@ -617,6 +619,12 @@ async def cmd_confess_panel(inter: discord.Interaction):
         bot.api("POST", f"/channels/{inter.channel_id}/messages", confess.panel(CFG))
         return "안내 글과 버튼을 올렸어요. 고정(핀)해 주세요."
     await reply(inter, post)
+
+
+@tree.command(name="대숲잠금", description="(운영진) 대나무숲 채널의 일반 채팅·스레드 만들기 막기 (봇만 글 올림)", guild=GUILD)
+@app_commands.default_permissions(manage_guild=True)
+async def cmd_confess_lock(inter: discord.Interaction):
+    await reply(inter, confess.lock_channel, CFG, str(inter.user.id), roles_of(inter))
 
 
 @tree.command(name="대숲확인", description="(운영진) 대나무숲 글 작성자 조회 (조회 기록이 로그 채널에 남아요)", guild=GUILD)
@@ -638,6 +646,8 @@ async def on_confess_button(inter, cid):
             return await safe_send(inter, "대나무숲이 아직 켜져 있지 않아요.")
         return await inter.response.send_modal(ConfessModal())
     n, uid, roles = int(rest[0]), str(inter.user.id), roles_of(inter)
+    if act == "reply":
+        return await inter.response.send_modal(ConfessModal(parent=n))
     if act == "rep":
         return await reply(inter, confess.report, CFG, n, uid)
     if act == "del":

@@ -85,3 +85,50 @@ class ConfessTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReplyLockTest(ConfessTest):
+    def test_reply_references_parent_and_hides_author(self):
+        with mock.patch.object(cf, "reveal_roll", lambda c: False):
+            cf.submit(CFG, "5", "원글입니다 안녕하세요")
+            self.st["confess"]["last"].clear()
+            self.assertIn("답글을 올렸어요", cf.submit(CFG, "6", "답글입니다 반가워요", parent=1))
+        body = self.sent[-1][2]
+        self.assertEqual(body["message_reference"]["message_id"], "m1")
+        self.assertIn("#1번 글의 답글", body["embeds"][0]["title"])
+        self.assertNotIn("<@6>", body["embeds"][0]["description"])
+        ids = [b["custom_id"] for b in body["components"][0]["components"]]
+        self.assertEqual(ids, ["cf:write", "cf:reply:1", "cf:rep:2"])
+
+    def test_reply_revealed(self):
+        with mock.patch.object(cf, "reveal_roll", lambda c: False):
+            cf.submit(CFG, "5", "원글입니다 안녕하세요")
+        self.st["confess"]["last"].clear()
+        with mock.patch.object(cf, "reveal_roll", lambda c: True):
+            cf.submit(CFG, "6", "답글입니다 반가워요", parent=1)
+        self.assertIn("<@6>", self.sent[-1][2]["embeds"][0]["description"])
+
+    def test_reply_to_missing(self):
+        self.assertIn("내려갔", cf.submit(CFG, "6", "답글입니다 반가워요", parent=99))
+
+    def test_lock(self):
+        def api(method, path, body=None, **kw):
+            self.sent.append((method, path, body))
+            if path == "/users/@me":
+                return {"id": "42"}
+            if method == "GET":
+                return {"permission_overwrites": []}
+            return {"id": "x"}
+        with mock.patch.object(bot, "api", api):
+            self.assertIn("잠갔어요", cf.lock_channel(CFG, "7", ["9"]))
+            self.assertIn("운영진만", cf.lock_channel(CFG, "7", ["1"]))
+        puts = [x for x in self.sent if x[0] == "PUT"]
+        self.assertEqual(puts[0][1], "/channels/100/permissions/1")
+        self.assertTrue(int(puts[0][2]["deny"]) & cf.SEND)
+        self.assertTrue(int(puts[1][2]["allow"]) & cf.SEND)
+
+    def test_lock_failure_gives_steps(self):
+        def api(*a, **k):
+            raise RuntimeError("403")
+        with mock.patch.object(bot, "api", api):
+            self.assertIn("직접 설정", cf.lock_channel(CFG, "7", ["9"]))
