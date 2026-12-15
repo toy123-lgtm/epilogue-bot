@@ -88,17 +88,42 @@ if __name__ == "__main__":
 
 
 class ReplyLockTest(ConfessTest):
-    def test_reply_references_parent_and_hides_author(self):
-        with mock.patch.object(cf, "reveal_roll", lambda c: False):
+    def test_reply_goes_into_thread(self):
+        def api(method, path, body=None, **kw):
+            self.sent.append((method, path, body))
+            return {"id": "t9" if path.endswith("/threads") else "m%d" % len(self.sent)}
+        with mock.patch.object(cf, "reveal_roll", lambda c: False), mock.patch.object(bot, "api", api):
             cf.submit(CFG, "5", "원글입니다 안녕하세요")
             self.st["confess"]["last"].clear()
             self.assertIn("답글을 올렸어요", cf.submit(CFG, "6", "답글입니다 반가워요", parent=1))
-        body = self.sent[-1][2]
-        self.assertEqual(body["message_reference"]["message_id"], "m1")
+            self.st["confess"]["last"].clear()
+            cf.submit(CFG, "7", "두 번째 답글입니다", parent=1)
+        th = [x for x in self.sent if x[1].endswith("/threads")]
+        self.assertEqual(len(th), 1)  # 스레드는 한 번만 만듦
+        self.assertEqual(th[0][1], "/channels/100/messages/m1/threads")
+        posts = [x for x in self.sent if x[1] == "/channels/t9/messages"]
+        self.assertEqual(len(posts), 2)
+        body = posts[0][2]
+        self.assertNotIn("message_reference", body)
         self.assertIn("#1번 글의 답글", body["embeds"][0]["title"])
         self.assertNotIn("<@6>", body["embeds"][0]["description"])
         ids = [b["custom_id"] for b in body["components"][0]["components"]]
-        self.assertEqual(ids, ["cf:write", "cf:reply:1", "cf:rep:2"])
+        self.assertEqual(ids, ["cf:reply:1", "cf:rep:2"])
+        self.assertEqual(self.st["confess"]["entries"]["2"]["ch"], "t9")
+        self.assertEqual(self.st["confess"]["latest"]["n"], 1)  # 답글은 최신 글 표시를 바꾸지 않음
+
+    def test_reply_falls_back_when_thread_fails(self):
+        def api(method, path, body=None, **kw):
+            self.sent.append((method, path, body))
+            if path.endswith("/threads"):
+                raise RuntimeError("403")
+            return {"id": "m%d" % len(self.sent)}
+        with mock.patch.object(cf, "reveal_roll", lambda c: False), mock.patch.object(bot, "api", api):
+            cf.submit(CFG, "5", "원글입니다 안녕하세요")
+            self.st["confess"]["last"].clear()
+            cf.submit(CFG, "6", "답글입니다 반가워요", parent=1)
+        body = [x for x in self.sent if x[0] == "POST"][-1][2]
+        self.assertEqual(body["message_reference"]["message_id"], "m1")
 
     def test_reply_revealed(self):
         with mock.patch.object(cf, "reveal_roll", lambda c: False):
@@ -106,7 +131,7 @@ class ReplyLockTest(ConfessTest):
         self.st["confess"]["last"].clear()
         with mock.patch.object(cf, "reveal_roll", lambda c: True):
             cf.submit(CFG, "6", "답글입니다 반가워요", parent=1)
-        self.assertIn("<@6>", self.sent[-1][2]["embeds"][0]["description"])
+        self.assertIn("<@6>", [x for x in self.sent if x[0] == "POST"][-1][2]["embeds"][0]["description"])
 
     def test_reply_to_missing(self):
         self.assertIn("내려갔", cf.submit(CFG, "6", "답글입니다 반가워요", parent=99))
@@ -140,7 +165,7 @@ class StateFileTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(bot, "STATE_PATH", os.path.join(d, "state.json")), \
                 mock.patch.object(bot, "DRY", False):
             self.assertEqual(cf.state_path(), os.path.join(d, "confess_state.json"))
-            self.assertEqual(cf._load(), {})
+            self.assertEqual(cf._load()["confess"]["next"], 1)
             cf._save({"confess": {"next": 3}})
             self.assertEqual(cf._load()["confess"]["next"], 3)
             self.assertFalse(os.path.exists(cf.state_path() + ".tmp"))
@@ -150,3 +175,40 @@ class StateFileTest(unittest.TestCase):
         c = {"entries": {}, "blocked": {}, "last": {"5": 100_000}}
         self.assertIn("30초", cf.validate(CFG, c, "5", "충분히 긴 글입니다", now=110_000))
         self.assertIsNone(cf.validate(CFG, c, "5", "충분히 긴 글입니다", now=130_001))
+
+
+class LatestAndMigrateTest(ConfessTest):
+    def test_write_button_only_on_latest(self):
+        with mock.patch.object(cf, "reveal_roll", lambda c: False):
+            cf.submit(CFG, "5", "첫 번째 글입니다 안녕")
+            self.st["confess"]["last"].clear()
+            cf.submit(CFG, "6", "두 번째 글입니다 안녕")
+        patch = [x for x in self.sent if x[0] == "PATCH"]
+        self.assertEqual(len(patch), 1)
+        self.assertTrue(patch[0][1].endswith("/m1"))
+        ids = [b["custom_id"] for b in patch[0][2]["components"][0]["components"]]
+        self.assertEqual(ids, ["cf:reply:1", "cf:rep:1"])
+        posts = [x for x in self.sent if x[0] == "POST"]
+        new_ids = [b["custom_id"] for b in posts[-1][2]["components"][0]["components"]]
+        self.assertEqual(new_ids, ["cf:write", "cf:reply:2", "cf:rep:2"])
+
+    def test_all_buttons_grey(self):
+        with mock.patch.object(cf, "reveal_roll", lambda c: False):
+            cf.submit(CFG, "5", "첫 번째 글입니다 안녕")
+        self.assertTrue(all(b["style"] == 2 for b in self.sent[0][2]["components"][0]["components"]))
+
+    def test_panel_is_short(self):
+        self.assertLessEqual(len(cf.panel_text(CFG).splitlines()), 3)
+        self.assertIn("3%", cf.panel_text(CFG))
+
+    def test_migrate_keeps_numbering(self):
+        st = {"confess": {"next": 3, "entries": {"2": {"u": "1"}}}}
+        old = {"confess": {"next": 5, "entries": {"1": {"u": "9"}, "2": {"u": "8"}}, "blocked": {"7": 1}}}
+        with mock.patch.object(bot, "load_state", lambda: old):
+            cf._migrate(st)
+        c = st["confess"]
+        self.assertEqual(c["next"], 5)
+        self.assertEqual(c["entries"]["2"]["u"], "1")  # 새 기록 우선
+        self.assertEqual(c["entries"]["1"]["u"], "9")
+        self.assertIn("7", c["blocked"])
+        self.assertTrue(st["mig"])
