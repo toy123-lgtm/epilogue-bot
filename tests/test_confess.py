@@ -88,17 +88,42 @@ if __name__ == "__main__":
 
 
 class ReplyLockTest(ConfessTest):
-    def test_reply_references_parent_and_hides_author(self):
-        with mock.patch.object(cf, "reveal_roll", lambda c: False):
+    def test_reply_goes_into_thread(self):
+        def api(method, path, body=None, **kw):
+            self.sent.append((method, path, body))
+            return {"id": "t9" if path.endswith("/threads") else "m%d" % len(self.sent)}
+        with mock.patch.object(cf, "reveal_roll", lambda c: False), mock.patch.object(bot, "api", api):
             cf.submit(CFG, "5", "원글입니다 안녕하세요")
             self.st["confess"]["last"].clear()
             self.assertIn("답글을 올렸어요", cf.submit(CFG, "6", "답글입니다 반가워요", parent=1))
-        body = [x for x in self.sent if x[0] == "POST"][-1][2]
-        self.assertEqual(body["message_reference"]["message_id"], "m1")
+            self.st["confess"]["last"].clear()
+            cf.submit(CFG, "7", "두 번째 답글입니다", parent=1)
+        th = [x for x in self.sent if x[1].endswith("/threads")]
+        self.assertEqual(len(th), 1)  # 스레드는 한 번만 만듦
+        self.assertEqual(th[0][1], "/channels/100/messages/m1/threads")
+        posts = [x for x in self.sent if x[1] == "/channels/t9/messages"]
+        self.assertEqual(len(posts), 2)
+        body = posts[0][2]
+        self.assertNotIn("message_reference", body)
         self.assertIn("#1번 글의 답글", body["embeds"][0]["title"])
         self.assertNotIn("<@6>", body["embeds"][0]["description"])
         ids = [b["custom_id"] for b in body["components"][0]["components"]]
-        self.assertEqual(ids, ["cf:write", "cf:reply:1", "cf:rep:2"])
+        self.assertEqual(ids, ["cf:reply:1", "cf:rep:2"])
+        self.assertEqual(self.st["confess"]["entries"]["2"]["ch"], "t9")
+        self.assertEqual(self.st["confess"]["latest"]["n"], 1)  # 답글은 최신 글 표시를 바꾸지 않음
+
+    def test_reply_falls_back_when_thread_fails(self):
+        def api(method, path, body=None, **kw):
+            self.sent.append((method, path, body))
+            if path.endswith("/threads"):
+                raise RuntimeError("403")
+            return {"id": "m%d" % len(self.sent)}
+        with mock.patch.object(cf, "reveal_roll", lambda c: False), mock.patch.object(bot, "api", api):
+            cf.submit(CFG, "5", "원글입니다 안녕하세요")
+            self.st["confess"]["last"].clear()
+            cf.submit(CFG, "6", "답글입니다 반가워요", parent=1)
+        body = [x for x in self.sent if x[0] == "POST"][-1][2]
+        self.assertEqual(body["message_reference"]["message_id"], "m1")
 
     def test_reply_revealed(self):
         with mock.patch.object(cf, "reveal_roll", lambda c: False):

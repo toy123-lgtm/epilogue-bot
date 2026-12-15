@@ -195,14 +195,40 @@ def _row(root, n, write=True):
     return [{"type": 1, "components": btns}]
 
 
+def _thread_for(cfg, c, parent):
+    """원글의 답글 스레드(없으면 만들기). 만들 수 없으면 None."""
+    pe = c["entries"].get(str(parent)) or {}
+    if pe.get("th"):
+        return pe["th"]
+    if not pe.get("msg"):
+        return None
+    try:
+        t = bot.api("POST", f"/channels/{conf(cfg)['channel_id']}/messages/{pe['msg']}/threads",
+                    {"name": f"#{parent} 답글", "auto_archive_duration": 10080}, reason="대나무숲 답글 스레드")
+    except Exception as ex:
+        bot.log(f"답글 스레드 만들기 실패(채널 답장으로 대신 올림): {str(ex)[:80]}")
+        return None
+    if t:
+        pe["th"] = t["id"]
+        return t["id"]
+    return None
+
+
 def _post_public(cfg, c, n, text, revealed_uid=None, parent=None, parent_msg=None):
-    """게시하고, 직전 최신 글에서는 [글쓰기] 버튼을 떼어 최신 글에만 남김 (이전 글 수정 실패는 무시)."""
+    """게시. 새 글은 채널에, 답글은 원글의 스레드 안에 올림(스레드를 못 만들면 채널에 답장 형태).
+    새 글이 올라오면 직전 최신 글에서는 [글쓰기] 버튼을 떼어 최신 글에만 남김. 돌려주는 값: (메시지 id, 올린 채널 id)."""
     cf = conf(cfg)
     ch = cf["channel_id"]
-    body = {"embeds": [_embed(n, text, revealed_uid, parent)], "components": _row(parent or n, n),
+    body = {"embeds": [_embed(n, text, revealed_uid, parent)], "components": _row(parent or n, n, write=not parent),
             "allowed_mentions": {"parse": []}}
-    if parent_msg:  # 원글에 답장 형태로 게시 (원글이 지워졌어도 실패하지 않게)
-        body["message_reference"] = {"message_id": parent_msg, "fail_if_not_exists": False}
+    if parent:
+        th = _thread_for(cfg, c, parent)
+        if th:
+            return bot.api("POST", f"/channels/{th}/messages", body)["id"], th
+        if parent_msg:
+            body["message_reference"] = {"message_id": parent_msg, "fail_if_not_exists": False}
+        body["components"] = _row(parent, n)
+        return bot.api("POST", f"/channels/{ch}/messages", body)["id"], ch
     mid = bot.api("POST", f"/channels/{ch}/messages", body)["id"]
     prev = c.get("latest")
     if prev:
@@ -211,8 +237,8 @@ def _post_public(cfg, c, n, text, revealed_uid=None, parent=None, parent_msg=Non
                     {"components": _row(prev["root"], prev["n"], write=False)})
         except Exception as ex:
             bot.log(f"이전 글 버튼 정리 실패(무시): {str(ex)[:80]}")
-    c["latest"] = {"n": n, "msg": mid, "root": parent or n}
-    return mid
+    c["latest"] = {"n": n, "msg": mid, "root": n}
+    return mid, ch
 
 
 def _public_args(c, e):
@@ -274,7 +300,7 @@ def submit(cfg, uid, text, parent=None):
         e["st"] = "posted"
         e["rv_name"] = reveal_roll(cfg)
         if not bot.DRY:
-            e["msg"] = _post_public(cfg, c, n, text, uid if e["rv_name"] else None, **_public_args(c, e))
+            e["msg"], e["ch"] = _post_public(cfg, c, n, text, uid if e["rv_name"] else None, **_public_args(c, e))
         note = f"#{n} {'답글' if parent else '글'}을 올렸어요. " + NOTICE_SHORT + (" 🎉 당첨! 이번 글은 작성자 이름이 공개됐어요." if e["rv_name"] else " (이번엔 익명으로 올라갔어요)")
     _save(st)
     return note
@@ -295,7 +321,7 @@ def review(cfg, n, approve, uid, roles, review_msg_id=None):
         e["st"] = "posted"
         e["rv_name"] = reveal_roll(cfg)
         if not bot.DRY:
-            e["msg"] = _post_public(cfg, c, n, e["text"], e["u"] if e["rv_name"] else None, **_public_args(c, e))
+            e["msg"], e["ch"] = _post_public(cfg, c, n, e["text"], e["u"] if e["rv_name"] else None, **_public_args(c, e))
         who = f"✅ <@{uid}>님이 게시함"
     else:
         e["st"] = "rejected"
@@ -321,7 +347,7 @@ def report(cfg, n, uid):
     if k == 1 or k == th:
         link = ""
         if e.get("msg"):
-            link = f"https://discord.com/channels/{cfg['guild_id']}/{conf(cfg)['channel_id']}/{e['msg']}"
+            link = f"https://discord.com/channels/{cfg['guild_id']}/{e.get('ch') or conf(cfg)['channel_id']}/{e['msg']}"
         flag = "‼️ 기준 도달" if k >= th else "첫 신고"
         _log(cfg, f"🚩 대나무숲 #{n} 신고 {k}건 ({flag})\n{link}\n내용 확인 후 필요하면 [삭제]를 눌러 주세요. 작성자는 `/대숲확인 {n}`로 볼 수 있어요.",
              [{"type": 1, "components": [_btn("🗑 삭제", f"cf:del:{n}", 4)]}])
@@ -338,7 +364,7 @@ def delete(cfg, n, uid, roles):
         return "기록이 없는 글이에요."
     if e.get("msg") and not bot.DRY:
         try:
-            bot.api("DELETE", f"/channels/{conf(cfg)['channel_id']}/messages/{e['msg']}", reason="대나무숲 신고 삭제")
+            bot.api("DELETE", f"/channels/{e.get('ch') or conf(cfg)['channel_id']}/messages/{e['msg']}", reason="대나무숲 신고 삭제")
         except Exception as ex:  # 이미 지워졌어도 기록은 정리
             bot.log(f"대숲 삭제 호출 실패(이미 지웠을 수 있음): {str(ex)[:80]}")
     e["st"] = "removed"
@@ -402,12 +428,12 @@ def lock_channel(cfg, uid, roles):
             "type": 0, "allow": str(int(ev["allow"]) & ~LOCK_DENY), "deny": str(int(ev["deny"]) | LOCK_DENY)},
             reason="대나무숲 채널 잠금")
         mo = cur.get(me, {"allow": "0", "deny": "0"})
-        allow = int(mo["allow"]) | SEND | EMBED | VIEW | READ_HIST
+        allow = int(mo["allow"]) | SEND | EMBED | VIEW | READ_HIST | CREATE_PUB | SEND_THREAD
         bot.api("PUT", f"/channels/{ch}/permissions/{me}", {
             "type": 1, "allow": str(allow), "deny": str(int(mo["deny"]) & ~allow)}, reason="대나무숲 채널 잠금")
     except Exception as ex:
         return ("자동 잠금에 실패했어요(봇에 '역할 관리'(또는 채널 관리) 권한이 필요해요). 채널 권한을 직접 설정해 주세요:\n"
                 "@everyone: 메시지 보내기·공개/비공개 스레드 만들기·스레드에서 메시지 보내기 ❌ / "
-                "봇: 채널 보기·메시지 보내기·링크 첨부(임베드) ✅\n" + f"(오류: {str(ex)[:120]})")
+                "봇: 채널 보기·메시지 보내기·링크 첨부(임베드)·공개 스레드 만들기·스레드에서 메시지 보내기 ✅\n" + f"(오류: {str(ex)[:120]})")
     _log(cfg, f"🔒 <@{uid}>님이 대나무숲 채널을 잠갔어요 (일반 채팅 금지, 봇만 글 올림).")
     return "채널을 잠갔어요. 이제 일반 채팅은 막히고 봇 버튼으로만 글·답글을 쓸 수 있어요."
