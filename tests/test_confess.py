@@ -105,12 +105,10 @@ class ReplyLockTest(ConfessTest):
         self.assertEqual(len(posts), 2)
         body = posts[0][2]
         self.assertNotIn("message_reference", body)
-        self.assertIn("#1번 글의 답글", body["embeds"][0]["title"])
+        self.assertIn("답글 #2", body["embeds"][0]["title"])
         self.assertNotIn("<@6>", body["embeds"][0]["description"])
-        ids = [b["custom_id"] for b in body["components"][0]["components"]]
-        self.assertEqual(ids, ["cf:reply:1", "cf:rep:2"])
+        self.assertEqual(body["components"], [])  # 스레드 안 답글에는 버튼 없음
         self.assertEqual(self.st["confess"]["entries"]["2"]["ch"], "t9")
-        self.assertEqual(self.st["confess"]["latest"]["n"], 1)  # 답글은 최신 글 표시를 바꾸지 않음
 
     def test_reply_falls_back_when_thread_fails(self):
         def api(method, path, body=None, **kw):
@@ -178,27 +176,29 @@ class StateFileTest(unittest.TestCase):
 
 
 class LatestAndMigrateTest(ConfessTest):
-    def test_write_button_only_on_latest(self):
+    def test_post_has_only_reply_button(self):
         with mock.patch.object(cf, "reveal_roll", lambda c: False):
             cf.submit(CFG, "5", "첫 번째 글입니다 안녕")
             self.st["confess"]["last"].clear()
             cf.submit(CFG, "6", "두 번째 글입니다 안녕")
-        patch = [x for x in self.sent if x[0] == "PATCH"]
-        self.assertEqual(len(patch), 1)
-        self.assertTrue(patch[0][1].endswith("/m1"))
-        ids = [b["custom_id"] for b in patch[0][2]["components"][0]["components"]]
-        self.assertEqual(ids, ["cf:reply:1", "cf:rep:1"])
-        posts = [x for x in self.sent if x[0] == "POST"]
-        new_ids = [b["custom_id"] for b in posts[-1][2]["components"][0]["components"]]
-        self.assertEqual(new_ids, ["cf:write", "cf:reply:2", "cf:rep:2"])
+        self.assertEqual([x for x in self.sent if x[0] == "PATCH"], [])  # 지난 글을 건드리지 않음
+        for x in self.sent:
+            ids = [b["custom_id"] for row in x[2]["components"] for b in row["components"]]
+            self.assertEqual(ids, ["cf:reply:%s" % ("1" if x is self.sent[0] else "2")])
 
-    def test_all_buttons_grey(self):
+    def test_report_from_menu_and_refresh(self):
         with mock.patch.object(cf, "reveal_roll", lambda c: False):
-            cf.submit(CFG, "5", "첫 번째 글입니다 안녕")
-        self.assertTrue(all(b["style"] == 2 for b in self.sent[0][2]["components"][0]["components"]))
+            cf.submit(CFG, "5", "신고당할 글입니다 안녕")
+        self.assertIn("대나무숲 글이 아니에요", cf.report_msg(CFG, "zzz", "6"))
+        self.assertIn("신고했어요", cf.report_msg(CFG, "m1", "6"))
+        self.sent.clear()
+        self.assertEqual(cf.refresh_buttons(CFG), 1)
+        self.assertEqual(self.sent[0][0], "PATCH")
+        self.assertEqual(len(self.sent[0][2]["components"][0]["components"]), 1)
+        self.assertEqual(cf.refresh_buttons(CFG), 0)  # 한 번만
 
     def test_panel_is_short(self):
-        self.assertLessEqual(len(cf.panel_text(CFG).splitlines()), 3)
+        self.assertLessEqual(len(cf.panel_text(CFG).splitlines()), 2)
         self.assertIn("3%", cf.panel_text(CFG))
 
     def test_migrate_keeps_numbering(self):

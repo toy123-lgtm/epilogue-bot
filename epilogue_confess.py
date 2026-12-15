@@ -61,9 +61,8 @@ def is_staff(cfg, roles):
 
 def panel_text(cfg):
     c = conf(cfg)
-    return ("🎋 **대나무숲** · 채팅은 막혀 있어요. 버튼이나 `/대나무숲`으로 남기면 봇이 대신 올려 줘요.\n"
-            f"⚠️ 기본은 익명이지만 **글마다 {c['reveal_pct']}% 확률로 이름이 공개**돼요. "
-            "운영진은 작성자를 확인할 수 있고, 비방·욕설은 로그를 보고 조치해요.")
+    return ("🎋 **대나무숲** — 버튼이나 `/대나무숲`으로 익명 글쓰기\n"
+            f"-# {c['reveal_pct']}% 확률로 이름이 공개돼요. 운영진은 작성자를 확인할 수 있고, 비방·욕설은 조치해요.")
 
 
 def panel(cfg):
@@ -175,9 +174,9 @@ def reveal_roll(cfg, rnd=random.random):
 def _embed(n, text, revealed_uid=None, parent=None):
     e = {"title": f"🎋 대나무숲 #{n}", "description": text, "color": 0x5B8C5A}
     if parent:
-        e["title"] = f"💬 #{parent}번 글의 답글 (#{n})"
+        e["title"] = f"💬 답글 #{n}"
     if revealed_uid:
-        e["title"] = (f"🎉 #{parent}번 글의 답글 (#{n}) — 실명 공개!" if parent else f"🎉 대나무숲 #{n} — 실명 공개!")
+        e["title"] = (f"🎉 답글 #{n} — 실명 공개!" if parent else f"🎉 대나무숲 #{n} — 실명 공개!")
         e["color"] = 0xE0A030
         e["footer"] = {"text": "확률 당첨으로 작성자가 공개된 글이에요"}
         e["description"] = f"{text}\n\n✍️ 작성자: <@{revealed_uid}>"
@@ -188,11 +187,11 @@ def _btn(label, cid, style=2):
     return {"type": 2, "style": style, "label": label, "custom_id": cid}
 
 
-def _row(root, n, write=True):
-    """게시글 아래 버튼(모두 회색): [글쓰기는 가장 최근 글에만] / (원글 번호에) 답글 달기 / 신고."""
-    btns = ([_btn("✍️ 글쓰기", "cf:write")] if write else []) + [
-        _btn("💬 답글", f"cf:reply:{root}"), _btn("🚩 신고", f"cf:rep:{n}")]
-    return [{"type": 1, "components": btns}]
+def _row(root, parent=None):
+    """원글에는 [💬 답글] 버튼 하나만. 스레드 안 답글에는 버튼 없음. (글쓰기는 패널에만, 신고는 메시지 우클릭 앱 메뉴)"""
+    if parent:
+        return []
+    return [{"type": 1, "components": [_btn("💬 답글", f"cf:reply:{root}")]}]
 
 
 def _thread_for(cfg, c, parent):
@@ -215,11 +214,9 @@ def _thread_for(cfg, c, parent):
 
 
 def _post_public(cfg, c, n, text, revealed_uid=None, parent=None, parent_msg=None):
-    """게시. 새 글은 채널에, 답글은 원글의 스레드 안에 올림(스레드를 못 만들면 채널에 답장 형태).
-    새 글이 올라오면 직전 최신 글에서는 [글쓰기] 버튼을 떼어 최신 글에만 남김. 돌려주는 값: (메시지 id, 올린 채널 id)."""
-    cf = conf(cfg)
-    ch = cf["channel_id"]
-    body = {"embeds": [_embed(n, text, revealed_uid, parent)], "components": _row(parent or n, n, write=not parent),
+    """게시. 새 글은 채널에, 답글은 원글의 스레드 안에 올림(스레드를 못 만들면 채널에 답장 형태). 돌려주는 값: (메시지 id, 올린 채널 id)."""
+    ch = conf(cfg)["channel_id"]
+    body = {"embeds": [_embed(n, text, revealed_uid, parent)], "components": _row(n, parent),
             "allowed_mentions": {"parse": []}}
     if parent:
         th = _thread_for(cfg, c, parent)
@@ -227,18 +224,28 @@ def _post_public(cfg, c, n, text, revealed_uid=None, parent=None, parent_msg=Non
             return bot.api("POST", f"/channels/{th}/messages", body)["id"], th
         if parent_msg:
             body["message_reference"] = {"message_id": parent_msg, "fail_if_not_exists": False}
-        body["components"] = _row(parent, n)
-        return bot.api("POST", f"/channels/{ch}/messages", body)["id"], ch
-    mid = bot.api("POST", f"/channels/{ch}/messages", body)["id"]
-    prev = c.get("latest")
-    if prev:
-        try:
-            bot.api("PATCH", f"/channels/{ch}/messages/{prev['msg']}",
-                    {"components": _row(prev["root"], prev["n"], write=False)})
-        except Exception as ex:
-            bot.log(f"이전 글 버튼 정리 실패(무시): {str(ex)[:80]}")
-    c["latest"] = {"n": n, "msg": mid, "root": n}
-    return mid, ch
+    return bot.api("POST", f"/channels/{ch}/messages", body)["id"], ch
+
+
+def refresh_buttons(cfg):
+    """한 번만: 이미 올라간 글의 옛 버튼(글쓰기·신고 등)을 새 모양으로 정리. 실패한 글은 건너뜀."""
+    with LOCK:
+        st, c = _st()
+        if c.get("ui_v") == 3 or not active(cfg):
+            return 0
+        n_done = 0
+        for k, e in c["entries"].items():
+            if e.get("st") != "posted" or not e.get("msg"):
+                continue
+            try:
+                bot.api("PATCH", f"/channels/{e.get('ch') or conf(cfg)['channel_id']}/messages/{e['msg']}",
+                        {"components": _row(int(k), e.get("p"))})
+                n_done += 1
+            except Exception as ex:
+                bot.log(f"옛 버튼 정리 실패(건너뜀): {str(ex)[:80]}")
+        c["ui_v"] = 3
+        _save(st)
+        return n_done
 
 
 def _public_args(c, e):
@@ -328,6 +335,23 @@ def review(cfg, n, approve, uid, roles, review_msg_id=None):
         who = f"❌ <@{uid}>님이 반려함"
     _save(st)
     return who, who
+
+
+def find_by_msg(cfg, msg_id):
+    st, c = _st()
+    for k, e in c["entries"].items():
+        if e.get("msg") == str(msg_id):
+            return int(k)
+    return None
+
+
+@locked
+def report_msg(cfg, msg_id, uid):
+    """메시지 우클릭 → 앱 → '대나무숲 신고'에서 호출."""
+    n = find_by_msg(cfg, msg_id)
+    if n is None:
+        return "대나무숲 글이 아니에요."
+    return report(cfg, n, uid)
 
 
 @locked
