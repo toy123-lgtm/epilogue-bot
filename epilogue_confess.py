@@ -61,12 +61,9 @@ def is_staff(cfg, roles):
 
 def panel_text(cfg):
     c = conf(cfg)
-    return ("🎋 **대나무숲**\n"
-            "이 채널은 채팅이 막혀 있어요. 아래 버튼(또는 `/대나무숲`)으로 글을 쓰면 봇이 작성자 표시 없이 대신 올려 줘요. 각 글의 [💬 답글 달기]로 답글도 쓸 수 있어요.\n"
-            f"• 글·답글 모두 기본은 익명이에요. 단, **글마다 {c['reveal_pct']}% 확률로 작성자 이름이 공개돼요.** (쓰기 전에 꼭 알아 두세요!)\n"
-            "• ⚠️ 운영진은 기본적으로 작성자가 누구인지 알아낼 수 있어요. 완전한 익명이 아니에요.\n"
-            f"• 비방·욕설·특정인 저격·도배 같은 글을 쓰면 운영진이 로그를 확인하고 조치해요 (기록은 {c['retention_days']}일 보관).\n"
-            "• 부적절한 글은 [🚩 신고]를 눌러 주세요.")
+    return ("🎋 **대나무숲** · 채팅은 막혀 있어요. 버튼이나 `/대나무숲`으로 남기면 봇이 대신 올려 줘요.\n"
+            f"⚠️ 기본은 익명이지만 **글마다 {c['reveal_pct']}% 확률로 이름이 공개**돼요. "
+            "운영진은 작성자를 확인할 수 있고, 비방·욕설은 로그를 보고 조치해요.")
 
 
 def panel(cfg):
@@ -86,9 +83,27 @@ def state_path():
 def _load():
     try:
         with open(state_path(), encoding="utf-8") as f:
-            return json.load(f)
+            st = json.load(f)
     except FileNotFoundError:
-        return {}
+        st = {}
+    if not st.get("mig"):
+        _migrate(st)
+    return st
+
+
+def _migrate(st):
+    """분리 전(주기 작업 기록 파일 안)에 쌓인 대숲 기록을 한 번 합침. 글 번호가 겹치지 않게 번호는 큰 쪽부터 이어감."""
+    try:
+        old = (bot.load_state() or {}).get("confess") or {}
+    except Exception:  # 읽는 순간 주기 작업이 쓰는 중이면 다음에 다시 시도
+        return
+    c = st.setdefault("confess", {})
+    c["next"] = max(int(c.get("next", 1)), int(old.get("next", 1)))
+    for k in ("entries", "blocked", "last"):
+        mine = c.setdefault(k, {})
+        for key, v in (old.get(k) or {}).items():
+            mine.setdefault(key, v)
+    st["mig"] = True
 
 
 def _save(st):
@@ -173,19 +188,31 @@ def _btn(label, cid, style=2):
     return {"type": 2, "style": style, "label": label, "custom_id": cid}
 
 
-def _row(root, n):
-    """게시글 아래 버튼: 새 글 쓰기 / (원글 번호에) 답글 달기 / 신고."""
-    return [{"type": 1, "components": [_btn("✍️ 익명 글쓰기", "cf:write", 1), _btn("💬 답글 달기", f"cf:reply:{root}"),
-                                       _btn("🚩 신고", f"cf:rep:{n}")]}]
+def _row(root, n, write=True):
+    """게시글 아래 버튼(모두 회색): [글쓰기는 가장 최근 글에만] / (원글 번호에) 답글 달기 / 신고."""
+    btns = ([_btn("✍️ 글쓰기", "cf:write")] if write else []) + [
+        _btn("💬 답글", f"cf:reply:{root}"), _btn("🚩 신고", f"cf:rep:{n}")]
+    return [{"type": 1, "components": btns}]
 
 
-def _post_public(cfg, n, text, revealed_uid=None, parent=None, parent_msg=None):
+def _post_public(cfg, c, n, text, revealed_uid=None, parent=None, parent_msg=None):
+    """게시하고, 직전 최신 글에서는 [글쓰기] 버튼을 떼어 최신 글에만 남김 (이전 글 수정 실패는 무시)."""
     cf = conf(cfg)
+    ch = cf["channel_id"]
     body = {"embeds": [_embed(n, text, revealed_uid, parent)], "components": _row(parent or n, n),
             "allowed_mentions": {"parse": []}}
     if parent_msg:  # 원글에 답장 형태로 게시 (원글이 지워졌어도 실패하지 않게)
         body["message_reference"] = {"message_id": parent_msg, "fail_if_not_exists": False}
-    return bot.api("POST", f"/channels/{cf['channel_id']}/messages", body)["id"]
+    mid = bot.api("POST", f"/channels/{ch}/messages", body)["id"]
+    prev = c.get("latest")
+    if prev:
+        try:
+            bot.api("PATCH", f"/channels/{ch}/messages/{prev['msg']}",
+                    {"components": _row(prev["root"], prev["n"], write=False)})
+        except Exception as ex:
+            bot.log(f"이전 글 버튼 정리 실패(무시): {str(ex)[:80]}")
+    c["latest"] = {"n": n, "msg": mid, "root": parent or n}
+    return mid
 
 
 def _public_args(c, e):
@@ -247,7 +274,7 @@ def submit(cfg, uid, text, parent=None):
         e["st"] = "posted"
         e["rv_name"] = reveal_roll(cfg)
         if not bot.DRY:
-            e["msg"] = _post_public(cfg, n, text, uid if e["rv_name"] else None, **_public_args(c, e))
+            e["msg"] = _post_public(cfg, c, n, text, uid if e["rv_name"] else None, **_public_args(c, e))
         note = f"#{n} {'답글' if parent else '글'}을 올렸어요. " + NOTICE_SHORT + (" 🎉 당첨! 이번 글은 작성자 이름이 공개됐어요." if e["rv_name"] else " (이번엔 익명으로 올라갔어요)")
     _save(st)
     return note
@@ -268,7 +295,7 @@ def review(cfg, n, approve, uid, roles, review_msg_id=None):
         e["st"] = "posted"
         e["rv_name"] = reveal_roll(cfg)
         if not bot.DRY:
-            e["msg"] = _post_public(cfg, n, e["text"], e["u"] if e["rv_name"] else None, **_public_args(c, e))
+            e["msg"] = _post_public(cfg, c, n, e["text"], e["u"] if e["rv_name"] else None, **_public_args(c, e))
         who = f"✅ <@{uid}>님이 게시함"
     else:
         e["st"] = "rejected"
