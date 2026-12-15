@@ -7,10 +7,14 @@
 - 작성자는 기록(state)에 보관 → 악용 시 운영진만 /대숲확인으로 조회(조회하면 로그 채널에 남음). retention_days 지나면 기록 삭제
 - 길드원에게는 '완전 익명'이 아니라 '악용 시 운영진이 확인할 수 있음'이라고 안내 (panel_text)
 
-기록 위치: state["confess"] (서버 EPILOGUE_STATE 파일, 저장소에는 올라가지 않음)
+기록 위치: EPILOGUE_STATE 파일과 같은 폴더의 confess_state.json (서버에만 있고 저장소에는 올라가지 않음).
+주기 작업(auto)의 기록 파일과 분리해, 그 작업이 길어져도 대나무숲 글이 줄 서지 않게 함.
 """
+import json
+import os
 import random
 import re
+import threading
 import time
 
 import epilogue_bot as bot
@@ -20,7 +24,7 @@ DEFAULTS = {
     "channel_id": "",
     "review_channel_id": "",
     "log_channel_id": "",
-    "cooldown_min": 5,
+    "cooldown_sec": 30,
     "min_len": 5,
     "max_len": 1000,
     "banned_words": [],
@@ -72,8 +76,42 @@ def panel(cfg):
             "allowed_mentions": {"parse": []}}
 
 
+LOCK = threading.RLock()  # 대나무숲 기록 읽기-쓰기를 한 번에 하나씩 (주기 작업과는 별개)
+
+
+def state_path():
+    return os.path.join(os.path.dirname(os.path.abspath(bot.STATE_PATH)), "confess_state.json")
+
+
+def _load():
+    try:
+        with open(state_path(), encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+
+
+def _save(st):
+    if bot.DRY:
+        bot.log("대숲 기록 저장 생략(미리보기)")
+        return
+    tmp = state_path() + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(st, f, ensure_ascii=False)
+    os.replace(tmp, state_path())  # 쓰는 도중 읽혀도 깨지지 않게 통째로 교체
+
+
+def locked(fn):
+    def wrap(*a, **k):
+        with LOCK:
+            return fn(*a, **k)
+    wrap.__name__ = fn.__name__
+    wrap.__doc__ = fn.__doc__
+    return wrap
+
+
 def _st():
-    st = bot.load_state()
+    st = _load()
     c = st.setdefault("confess", {})
     c.setdefault("next", 1)
     c.setdefault("entries", {})
@@ -103,9 +141,9 @@ def validate(cfg, c, uid, text, now=None):
         return f"내용이 너무 짧아요 ({cf['min_len']}자 이상)."
     if len(text) > cf["max_len"]:
         return f"내용이 너무 길어요 ({cf['max_len']}자 이하, 지금 {len(text)}자)."
-    wait = c["last"].get(uid, 0) + cf["cooldown_min"] * 60000 - now
+    wait = c["last"].get(uid, 0) + cf["cooldown_sec"] * 1000 - now
     if wait > 0:
-        return f"연속 작성은 {cf['cooldown_min']}분 간격으로 가능해요. {wait // 60000 + 1}분 뒤에 다시 써 주세요."
+        return f"연속 작성은 {cf['cooldown_sec']}초 간격으로 가능해요. {wait // 1000 + 1}초 뒤에 다시 써 주세요."
     low = text.lower()
     if any(w and w.lower() in low for w in cf["banned_words"]):
         return "사용할 수 없는 표현이 들어 있어요. 고쳐서 다시 써 주세요."
@@ -168,6 +206,7 @@ def _log(cfg, text, components=None):
     bot.api("POST", f"/channels/{ch}/messages", body)
 
 
+@locked
 def submit(cfg, uid, text, parent=None):
     """입력창 제출 처리. 사용자에게 보여줄 안내 문장을 돌려줌."""
     cf = conf(cfg)
@@ -180,11 +219,11 @@ def submit(cfg, uid, text, parent=None):
     purge(cfg, c, now)
     pe = c["entries"].get(str(parent)) if parent else None
     if parent and (not pe or pe.get("st") != "posted"):
-        bot.save_state(st)
+        _save(st)
         return "답글을 달 글이 이미 내려갔거나 기록이 없어요."
     why = validate(cfg, c, uid, text, now)
     if why:
-        bot.save_state(st)  # purge 결과 반영
+        _save(st)  # purge 결과 반영
         return why
     n = c["next"]
     c["next"] = n + 1
@@ -210,10 +249,11 @@ def submit(cfg, uid, text, parent=None):
         if not bot.DRY:
             e["msg"] = _post_public(cfg, n, text, uid if e["rv_name"] else None, **_public_args(c, e))
         note = f"#{n} {'답글' if parent else '글'}을 올렸어요. " + NOTICE_SHORT + (" 🎉 당첨! 이번 글은 작성자 이름이 공개됐어요." if e["rv_name"] else " (이번엔 익명으로 올라갔어요)")
-    bot.save_state(st)
+    _save(st)
     return note
 
 
+@locked
 def review(cfg, n, approve, uid, roles, review_msg_id=None):
     """검수 버튼. 운영진만. 돌려주는 값: (사용자 안내, 검수 메시지에 덮어쓸 문구 또는 None)."""
     if not is_staff(cfg, roles):
@@ -233,10 +273,11 @@ def review(cfg, n, approve, uid, roles, review_msg_id=None):
     else:
         e["st"] = "rejected"
         who = f"❌ <@{uid}>님이 반려함"
-    bot.save_state(st)
+    _save(st)
     return who, who
 
 
+@locked
 def report(cfg, n, uid):
     st, c = _st()
     e = c["entries"].get(str(n))
@@ -249,7 +290,7 @@ def report(cfg, n, uid):
         return "이미 신고했어요."
     e["rep"].append(uid)
     k, th = len(e["rep"]), conf(cfg)["report_threshold"]
-    bot.save_state(st)
+    _save(st)
     if k == 1 or k == th:
         link = ""
         if e.get("msg"):
@@ -260,6 +301,7 @@ def report(cfg, n, uid):
     return "신고했어요. 운영진이 확인할게요."
 
 
+@locked
 def delete(cfg, n, uid, roles):
     if not is_staff(cfg, roles):
         return "운영진만 누를 수 있어요."
@@ -273,10 +315,11 @@ def delete(cfg, n, uid, roles):
         except Exception as ex:  # 이미 지워졌어도 기록은 정리
             bot.log(f"대숲 삭제 호출 실패(이미 지웠을 수 있음): {str(ex)[:80]}")
     e["st"] = "removed"
-    bot.save_state(st)
+    _save(st)
     return f"#{n} 글을 삭제했어요."
 
 
+@locked
 def lookup(cfg, n, uid, roles):
     """운영진 전용 작성자 조회. 조회 사실은 로그 채널에 남김."""
     if not is_staff(cfg, roles):
@@ -291,6 +334,7 @@ def lookup(cfg, n, uid, roles):
             f"<t:{e['at'] // 1000}:f>\n내용: {e['text'][:300]}")
 
 
+@locked
 def set_block(cfg, target, unblock, uid, roles):
     if not is_staff(cfg, roles):
         return "운영진만 쓸 수 있어요."
@@ -302,7 +346,7 @@ def set_block(cfg, target, unblock, uid, roles):
     else:
         c["blocked"][t] = now_ms()
         msg = f"<@{t}>님의 대나무숲 이용을 제한했어요."
-    bot.save_state(st)
+    _save(st)
     _log(cfg, f"🛡 <@{uid}>님이 {msg}")
     return msg
 
@@ -313,6 +357,7 @@ VIEW, EMBED, READ_HIST = 1 << 10, 1 << 14, 1 << 16
 LOCK_DENY = SEND | CREATE_PUB | CREATE_PRIV | SEND_THREAD
 
 
+@locked
 def lock_channel(cfg, uid, roles):
     """운영진 전용. @everyone의 채팅·스레드 만들기를 막고 봇만 허용. 권한이 모자라면 필요한 설정을 안내."""
     if not is_staff(cfg, roles):

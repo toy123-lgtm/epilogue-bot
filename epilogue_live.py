@@ -38,6 +38,8 @@ INTERVAL = int(CFG.get("live", {}).get("interval_sec", 120))
 
 # 기록 파일을 읽고 쓰는 작업은 모두 이 스레드 하나에서 차례로 실행 (동시 수정 방지)
 WORKER = ThreadPoolExecutor(max_workers=1)
+# 대나무숲 전용 스레드: 주기 작업(auto)이 오래 걸려도 대나무숲 글·답글이 줄 서지 않게 따로 둠 (기록 파일도 별도)
+CONFESS_WORKER = ThreadPoolExecutor(max_workers=2)
 
 intents = discord.Intents.none()
 intents.guilds = True            # 포럼 새 글(thread_create)
@@ -52,6 +54,10 @@ wake = asyncio.Event()
 
 async def work(fn, *args):
     return await asyncio.get_running_loop().run_in_executor(WORKER, fn, *args)
+
+
+async def cwork(fn, *args):
+    return await asyncio.get_running_loop().run_in_executor(CONFESS_WORKER, fn, *args)
 
 
 def run_task(task):
@@ -78,7 +84,7 @@ def roles_of(inter):
     return [str(r.id) for r in getattr(inter.user, "roles", [])]
 
 
-async def reply(inter, fn, *args):
+async def reply(inter, fn, *args, runner=None):
     """기록 파일 작업이 밀려 있어도 3초 제한에 안 걸리게 먼저 응답 예약 후 결과 전송 (나에게만 보임).
     어떤 경우에도 '생각 중…'으로 남지 않게: 12초 넘게 밀리면 '늦어지고 있어요' 안내(작업은 계속), 오류도 안내."""
     try:
@@ -86,7 +92,7 @@ async def reply(inter, fn, *args):
             await inter.response.defer(ephemeral=True, thinking=True)
     except discord.HTTPException:
         logging.exception("응답 예약 실패")
-    job = asyncio.ensure_future(work(fn, *args))
+    job = asyncio.ensure_future((runner or work)(fn, *args))
     try:
         text = await asyncio.wait_for(asyncio.shield(job), SLOW_SEC)
     except asyncio.TimeoutError:
@@ -602,7 +608,7 @@ class ConfessModal(discord.ui.Modal):
         self.add_item(self.body)
 
     async def on_submit(self, inter):
-        await reply(inter, confess.submit, CFG, str(inter.user.id), str(self.body.value), self.parent)
+        await reply(inter, confess.submit, CFG, str(inter.user.id), str(self.body.value), self.parent, runner=cwork)
 
 
 @tree.command(name="대나무숲", description="대나무숲에 글 쓰기 (기본 익명, 일정 확률로 작성자 공개)", guild=GUILD)
@@ -624,19 +630,19 @@ async def cmd_confess_panel(inter: discord.Interaction):
 @tree.command(name="대숲잠금", description="(운영진) 대나무숲 채널의 일반 채팅·스레드 만들기 막기 (봇만 글 올림)", guild=GUILD)
 @app_commands.default_permissions(manage_guild=True)
 async def cmd_confess_lock(inter: discord.Interaction):
-    await reply(inter, confess.lock_channel, CFG, str(inter.user.id), roles_of(inter))
+    await reply(inter, confess.lock_channel, CFG, str(inter.user.id), roles_of(inter), runner=cwork)
 
 
 @tree.command(name="대숲확인", description="(운영진) 대나무숲 글 작성자 조회 (조회 기록이 로그 채널에 남아요)", guild=GUILD)
 @app_commands.default_permissions(manage_guild=True)
 async def cmd_confess_lookup(inter: discord.Interaction, 번호: int):
-    await reply(inter, confess.lookup, CFG, 번호, str(inter.user.id), roles_of(inter))
+    await reply(inter, confess.lookup, CFG, 번호, str(inter.user.id), roles_of(inter), runner=cwork)
 
 
 @tree.command(name="대숲차단", description="(운영진) 대나무숲 이용 제한 / 해제", guild=GUILD)
 @app_commands.default_permissions(manage_guild=True)
 async def cmd_confess_block(inter: discord.Interaction, 대상: discord.Member, 해제: bool = False):
-    await reply(inter, confess.set_block, CFG, str(대상.id), 해제, str(inter.user.id), roles_of(inter))
+    await reply(inter, confess.set_block, CFG, str(대상.id), 해제, str(inter.user.id), roles_of(inter), runner=cwork)
 
 
 async def on_confess_button(inter, cid):
@@ -649,13 +655,13 @@ async def on_confess_button(inter, cid):
     if act == "reply":
         return await inter.response.send_modal(ConfessModal(parent=n))
     if act == "rep":
-        return await reply(inter, confess.report, CFG, n, uid)
+        return await reply(inter, confess.report, CFG, n, uid, runner=cwork)
     if act == "del":
-        return await reply(inter, confess.delete, CFG, n, uid, roles)
+        return await reply(inter, confess.delete, CFG, n, uid, roles, runner=cwork)
     if act in ("ok", "no"):
         try:
             await inter.response.defer(ephemeral=True)
-            note, banner = await work(confess.review, CFG, n, act == "ok", uid, roles)
+            note, banner = await cwork(confess.review, CFG, n, act == "ok", uid, roles)
             if banner:  # 검수 메시지에서 버튼을 없애고 결과 표시
                 await inter.message.edit(content=banner, view=None, allowed_mentions=NONE)
             await inter.followup.send(note, ephemeral=True, allowed_mentions=NONE)
