@@ -599,11 +599,10 @@ class ConfessModal(discord.ui.Modal):
     def __init__(self, parent=None):
         pct = confess.conf(CFG)["reveal_pct"]
         self.parent = parent
-        super().__init__(title=("💬 #%s 답글 (익명, 단 %d%% 실명 공개)" % (parent, pct)) if parent
-                         else "🎋 대나무숲 (익명, 단 %d%% 확률로 실명 공개)" % pct)
+        super().__init__(title=("답글 #%s (익명)" % parent) if parent else "대나무숲 (익명)")
         self.body = discord.ui.TextInput(
-            label="내용 (%d%% 확률로 작성자 이름이 공개돼요)" % pct, style=discord.TextStyle.paragraph,
-            placeholder="운영진은 작성자를 알아낼 수 있어요. 비방·욕설 글은 로그를 확인해 조치해요. 운 나쁘면 이름도 공개돼요.",
+            label="내용 (%d%% 확률로 실명 공개)" % pct, style=discord.TextStyle.paragraph,
+            placeholder="운영진은 작성자를 확인할 수 있어요.",
             max_length=confess.conf(CFG)["max_len"])
         self.add_item(self.body)
 
