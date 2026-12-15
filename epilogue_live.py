@@ -10,7 +10,7 @@
   자동 갱신 주간 일정표(/일정표), /쿨타임, /달력, /입장버튼
 - 소그룹-대화 새 글마다 봇이 [이 멤버로 입장 기록]·[이 멤버로 기타 분배글] 버튼을 자동으로 달고, 글에 태그된 사람·댓글 단 사람을 후보로 미리 채움.
   입장 기록 화면의 [🔊 음성채널 사람 불러오기]는 접속자를 후보로 채우고 구경꾼은 빼서 확정 (음성 상태 인텐트 사용)
-- 기존 epilogue_bot.py auto 작업을 2분마다 실행, 새 분배금 글·가입 인증 반응은 바로 처리
+- 대나무숲(익명 글쓰기, 3% 확률 실명 공개, 검수·신고·작성자 조회): epilogue_confess.py, /대나무숲·/대숲패널\n- 기존 epilogue_bot.py auto 작업을 2분마다 실행, 새 분배금 글·가입 인증 반응은 바로 처리
 
 실행: python epilogue_live.py epilogue_config.json
 환경변수: DISCORD_TOKEN, DRY_RUN=false, EPILOGUE_STATE(기록 파일 경로), ALERT_WEBHOOK, SHEET_WEBHOOK
@@ -27,6 +27,7 @@ import discord
 from discord import app_commands
 
 import epilogue_bot as bot
+import epilogue_confess as confess
 import epilogue_cool as cool
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -586,6 +587,73 @@ async def on_group_button(inter, cid):
         return await inter.response.send_modal(PostModal("", {}, submit))
 
 
+class ConfessModal(discord.ui.Modal):
+    """대나무숲 입력창. 실명 공개 확률을 입력창 제목·안내에 항상 보여줌."""
+
+    def __init__(self):
+        pct = confess.conf(CFG)["reveal_pct"]
+        super().__init__(title="🎋 대나무숲 (익명, 단 %d%% 확률로 실명 공개)" % pct)
+        self.body = discord.ui.TextInput(
+            label="내용 (%d%% 확률로 작성자 이름이 공개돼요)" % pct, style=discord.TextStyle.paragraph,
+            placeholder="기본은 익명이지만 운수 나쁘면 이름이 공개돼요. 악용 시 운영진은 작성자를 확인할 수 있어요.",
+            max_length=confess.conf(CFG)["max_len"])
+        self.add_item(self.body)
+
+    async def on_submit(self, inter):
+        await reply(inter, confess.submit, CFG, str(inter.user.id), str(self.body.value))
+
+
+@tree.command(name="대나무숲", description="대나무숲에 글 쓰기 (기본 익명, 일정 확률로 작성자 공개)", guild=GUILD)
+async def cmd_confess(inter: discord.Interaction):
+    if not confess.active(CFG):
+        return await safe_send(inter, "대나무숲이 아직 켜져 있지 않아요.")
+    await inter.response.send_modal(ConfessModal())
+
+
+@tree.command(name="대숲패널", description="(운영진) 이 채널에 대나무숲 안내와 글쓰기 버튼 올리기", guild=GUILD)
+@app_commands.default_permissions(manage_guild=True)
+async def cmd_confess_panel(inter: discord.Interaction):
+    def post():
+        bot.api("POST", f"/channels/{inter.channel_id}/messages", confess.panel(CFG))
+        return "안내 글과 버튼을 올렸어요. 고정(핀)해 주세요."
+    await reply(inter, post)
+
+
+@tree.command(name="대숲확인", description="(운영진) 대나무숲 글 작성자 조회 (조회 기록이 로그 채널에 남아요)", guild=GUILD)
+@app_commands.default_permissions(manage_guild=True)
+async def cmd_confess_lookup(inter: discord.Interaction, 번호: int):
+    await reply(inter, confess.lookup, CFG, 번호, str(inter.user.id), roles_of(inter))
+
+
+@tree.command(name="대숲차단", description="(운영진) 대나무숲 이용 제한 / 해제", guild=GUILD)
+@app_commands.default_permissions(manage_guild=True)
+async def cmd_confess_block(inter: discord.Interaction, 대상: discord.Member, 해제: bool = False):
+    await reply(inter, confess.set_block, CFG, str(대상.id), 해제, str(inter.user.id), roles_of(inter))
+
+
+async def on_confess_button(inter, cid):
+    _, act, *rest = cid.split(":")
+    if act == "write":
+        if not confess.active(CFG):
+            return await safe_send(inter, "대나무숲이 아직 켜져 있지 않아요.")
+        return await inter.response.send_modal(ConfessModal())
+    n, uid, roles = int(rest[0]), str(inter.user.id), roles_of(inter)
+    if act == "rep":
+        return await reply(inter, confess.report, CFG, n, uid)
+    if act == "del":
+        return await reply(inter, confess.delete, CFG, n, uid, roles)
+    if act in ("ok", "no"):
+        try:
+            await inter.response.defer(ephemeral=True)
+            note, banner = await work(confess.review, CFG, n, act == "ok", uid, roles)
+            if banner:  # 검수 메시지에서 버튼을 없애고 결과 표시
+                await inter.message.edit(content=banner, view=None, allowed_mentions=NONE)
+            await inter.followup.send(note, ephemeral=True, allowed_mentions=NONE)
+        except Exception as e:
+            logging.exception("대나무숲 검수 실패")
+            await safe_send(inter, f"처리 중 오류가 났어요: {str(e)[:150]}")
+
+
 @client.event
 async def on_interaction(inter: discord.Interaction):
     if inter.type != discord.InteractionType.component:
@@ -603,6 +671,12 @@ async def on_interaction(inter: discord.Interaction):
         except Exception as e:
             logging.exception("소그룹 버튼 처리 실패")
             return await safe_send(inter, f"처리 중 오류가 났어요: {str(e)[:150]}")
+    if cid.startswith("cf:"):
+        try:
+            return await on_confess_button(inter, cid)
+        except Exception:
+            logging.exception("대나무숲 버튼 처리 실패")
+            return await safe_send(inter, "처리 중 오류가 났어요.")
     if cid.startswith("xdist:who:"):
         return await on_extra_pick(inter, cid.split(":", 2)[2])
     if cid == "xdist:edit":
