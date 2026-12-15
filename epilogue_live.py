@@ -627,6 +627,11 @@ async def cmd_confess_panel(inter: discord.Interaction):
     await reply(inter, post)
 
 
+@tree.context_menu(name="대나무숲 신고", guild=GUILD)
+async def ctx_confess_report(inter: discord.Interaction, message: discord.Message):
+    await reply(inter, confess.report_msg, CFG, str(message.id), str(inter.user.id), runner=cwork)
+
+
 @tree.command(name="대숲잠금", description="(운영진) 대나무숲 채널의 일반 채팅·스레드 만들기 막기 (봇만 글 올림)", guild=GUILD)
 @app_commands.default_permissions(manage_guild=True)
 async def cmd_confess_lock(inter: discord.Interaction):
@@ -809,6 +814,16 @@ async def cool_loop():
         await asyncio.sleep(60)
 
 
+async def confess_cleanup():
+    await client.wait_until_ready()
+    try:  # 켜질 때 한 번: 이미 올라간 대숲 글의 옛 버튼 정리
+        n = await cwork(confess.refresh_buttons, CFG)
+        if n:
+            logging.info("대나무숲 옛 글 버튼 정리: %d개", n)
+    except Exception:
+        logging.exception("대나무숲 버튼 정리 실패")
+
+
 @client.event
 async def setup_hook():
     try:
@@ -817,6 +832,7 @@ async def setup_hook():
         logging.error("/미지급 등록 실패: %s", e)
     client.loop.create_task(scheduler())
     client.loop.create_task(cool_loop())
+    client.loop.create_task(confess_cleanup())
 
 
 @client.event
