@@ -37,7 +37,7 @@ LINK_RE = re.compile(r"https?://|discord\.gg/|www\.", re.I)
 DAY_MS = 86400 * 1000
 
 
-NOTICE_SHORT = "(운영진은 작성자를 알아낼 수 있고, 비방·욕설 글은 로그를 확인해 조치해요.)"
+QUIET = "\0quiet"  # submit이 돌려주면 확인 메시지 없이 조용히 끝냄 (글이 채널에 올라간 것으로 충분)
 
 
 def conf(cfg):
@@ -315,14 +315,13 @@ def submit(cfg, uid, text, parent=None):
                 "components": [{"type": 1, "components": [_btn("✅ 게시", f"cf:ok:{n}", 3), _btn("❌ 반려", f"cf:no:{n}", 4)]}],
                 "allowed_mentions": {"parse": []}})
             e["rv"] = m["id"]
-        note = (f"#{n} 글을 접수했어요. 운영진 확인 후 올라가고, {cf['reveal_pct']}% 확률로 작성자 이름이 공개될 수 있어요. "
-                + NOTICE_SHORT)
+        note = f"#{n} 접수했어요. 운영진 확인 후 올라가요."
     else:
         e["st"] = "posted"
         e["rv_name"] = reveal_roll(cfg)
         if not bot.DRY:
             e["msg"], e["ch"] = _post_public(cfg, c, n, text, uid if e["rv_name"] else None, **_public_args(c, e))
-        note = f"#{n} {'답글' if parent else '글'}을 올렸어요. " + NOTICE_SHORT + (" 🎉 당첨! 이번 글은 작성자 이름이 공개됐어요." if e["rv_name"] else " (이번엔 익명으로 올라갔어요)")
+        note = QUIET
     _save(st)
     return note
 
