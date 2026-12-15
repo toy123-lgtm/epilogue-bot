@@ -597,7 +597,7 @@ class ConfessModal(discord.ui.Modal):
                          else "🎋 대나무숲 (익명, 단 %d%% 확률로 실명 공개)" % pct)
         self.body = discord.ui.TextInput(
             label="내용 (%d%% 확률로 작성자 이름이 공개돼요)" % pct, style=discord.TextStyle.paragraph,
-            placeholder="기본은 익명이지만 운수 나쁘면 이름이 공개돼요. 악용 시 운영진은 작성자를 확인할 수 있어요.",
+            placeholder="운영진은 작성자를 알아낼 수 있어요. 비방·욕설 글은 로그를 확인해 조치해요. 운 나쁘면 이름도 공개돼요.",
             max_length=confess.conf(CFG)["max_len"])
         self.add_item(self.body)
 

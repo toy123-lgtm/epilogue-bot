@@ -33,6 +33,9 @@ LINK_RE = re.compile(r"https?://|discord\.gg/|www\.", re.I)
 DAY_MS = 86400 * 1000
 
 
+NOTICE_SHORT = "(운영진은 작성자를 알아낼 수 있고, 비방·욕설 글은 로그를 확인해 조치해요.)"
+
+
 def conf(cfg):
     c = dict(DEFAULTS)
     c.update(cfg.get("confess") or {})
@@ -57,8 +60,8 @@ def panel_text(cfg):
     return ("🎋 **대나무숲**\n"
             "이 채널은 채팅이 막혀 있어요. 아래 버튼(또는 `/대나무숲`)으로 글을 쓰면 봇이 작성자 표시 없이 대신 올려 줘요. 각 글의 [💬 답글 달기]로 답글도 쓸 수 있어요.\n"
             f"• 글·답글 모두 기본은 익명이에요. 단, **글마다 {c['reveal_pct']}% 확률로 작성자 이름이 공개돼요.** (쓰기 전에 꼭 알아 두세요!)\n"
-            "• 다만 욕설·비방·특정인 저격·도배 등 악용이 있으면 운영진이 작성자를 확인할 수 있어요 "
-            f"(기록은 {c['retention_days']}일 뒤 삭제).\n"
+            "• ⚠️ 운영진은 기본적으로 작성자가 누구인지 알아낼 수 있어요. 완전한 익명이 아니에요.\n"
+            f"• 비방·욕설·특정인 저격·도배 같은 글을 쓰면 운영진이 로그를 확인하고 조치해요 (기록은 {c['retention_days']}일 보관).\n"
             "• 부적절한 글은 [🚩 신고]를 눌러 주세요.")
 
 
@@ -199,13 +202,14 @@ def submit(cfg, uid, text, parent=None):
                 "components": [{"type": 1, "components": [_btn("✅ 게시", f"cf:ok:{n}", 3), _btn("❌ 반려", f"cf:no:{n}", 4)]}],
                 "allowed_mentions": {"parse": []}})
             e["rv"] = m["id"]
-        note = f"#{n} 글을 접수했어요. 운영진 확인 후 올라가고, {cf['reveal_pct']}% 확률로 작성자 이름이 공개될 수 있어요."
+        note = (f"#{n} 글을 접수했어요. 운영진 확인 후 올라가고, {cf['reveal_pct']}% 확률로 작성자 이름이 공개될 수 있어요. "
+                + NOTICE_SHORT)
     else:
         e["st"] = "posted"
         e["rv_name"] = reveal_roll(cfg)
         if not bot.DRY:
             e["msg"] = _post_public(cfg, n, text, uid if e["rv_name"] else None, **_public_args(c, e))
-        note = f"#{n} {'답글' if parent else '글'}을 올렸어요." + (" 🎉 당첨! 이번 글은 작성자 이름이 공개됐어요." if e["rv_name"] else " (이번엔 익명으로 올라갔어요)")
+        note = f"#{n} {'답글' if parent else '글'}을 올렸어요. " + NOTICE_SHORT + (" 🎉 당첨! 이번 글은 작성자 이름이 공개됐어요." if e["rv_name"] else " (이번엔 익명으로 올라갔어요)")
     bot.save_state(st)
     return note
 
