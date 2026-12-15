@@ -95,7 +95,7 @@ class ReplyLockTest(ConfessTest):
         with mock.patch.object(cf, "reveal_roll", lambda c: False), mock.patch.object(bot, "api", api):
             cf.submit(CFG, "5", "원글입니다 안녕하세요")
             self.st["confess"]["last"].clear()
-            self.assertIn("답글을 올렸어요", cf.submit(CFG, "6", "답글입니다 반가워요", parent=1))
+            self.assertEqual(cf.submit(CFG, "6", "답글입니다 반가워요", parent=1), cf.QUIET)
             self.st["confess"]["last"].clear()
             cf.submit(CFG, "7", "두 번째 답글입니다", parent=1)
         th = [x for x in self.sent if x[1].endswith("/threads")]
@@ -230,3 +230,12 @@ class RefreshLatestTest(ConfessTest):
         self.assertEqual(by["b2"], ["cf:write", "cf:reply:2"])
         self.assertEqual(by["r3"], [])
         self.assertEqual(self.st["confess"]["latest"]["n"], 2)
+
+
+class QuietTest(ConfessTest):
+    def test_success_is_silent_but_errors_and_review_speak(self):
+        with mock.patch.object(cf, "reveal_roll", lambda c: False):
+            self.assertEqual(cf.submit(CFG, "5", "조용히 올라갈 글입니다"), cf.QUIET)
+            self.assertIn("간격", cf.submit(CFG, "5", "너무 빨리 쓴 두 번째 글"))
+        cfg = {**CFG, "confess": {**CFG["confess"], "review_channel_id": "200"}}
+        self.assertIn("접수했어요", cf.submit(cfg, "8", "검수 받는 글입니다"))

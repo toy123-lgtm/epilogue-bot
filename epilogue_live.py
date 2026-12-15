@@ -103,6 +103,12 @@ async def reply(inter, fn, *args, runner=None):
         text = f"처리 중 오류가 났어요: {str(e)[:150]}"
     if isinstance(text, tuple):
         text = text[1]
+    if text == confess.QUIET:  # 확인 메시지 없이 '생각 중…' 응답만 지움
+        try:
+            await inter.delete_original_response()
+        except discord.HTTPException:
+            logging.exception("응답 삭제 실패")
+        return
     await safe_send(inter, text or "처리했어요.")
 
 
