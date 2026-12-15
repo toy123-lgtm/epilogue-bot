@@ -144,8 +144,8 @@
     "record_channel_id": "1565357613644914830"
   },
   "confess": {
-    "enabled": false,
-    "channel_id": "",
+    "enabled": true,
+    "channel_id": "1582408136269111306",
     "review_channel_id": "",
     "log_channel_id": "",
     "cooldown_min": 5,
