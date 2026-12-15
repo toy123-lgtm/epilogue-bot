@@ -176,15 +176,19 @@ class StateFileTest(unittest.TestCase):
 
 
 class LatestAndMigrateTest(ConfessTest):
-    def test_post_has_only_reply_button(self):
+    def test_write_button_only_on_latest_post(self):
         with mock.patch.object(cf, "reveal_roll", lambda c: False):
             cf.submit(CFG, "5", "첫 번째 글입니다 안녕")
             self.st["confess"]["last"].clear()
             cf.submit(CFG, "6", "두 번째 글입니다 안녕")
-        self.assertEqual([x for x in self.sent if x[0] == "PATCH"], [])  # 지난 글을 건드리지 않음
-        for x in self.sent:
-            ids = [b["custom_id"] for row in x[2]["components"] for b in row["components"]]
-            self.assertEqual(ids, ["cf:reply:%s" % ("1" if x is self.sent[0] else "2")])
+        ids = lambda x: [b["custom_id"] for row in x[2]["components"] for b in row["components"]]
+        posts = [x for x in self.sent if x[0] == "POST"]
+        self.assertEqual(ids(posts[0]), ["cf:write", "cf:reply:1"])
+        self.assertEqual(ids(posts[1]), ["cf:write", "cf:reply:2"])
+        patch = [x for x in self.sent if x[0] == "PATCH"]
+        self.assertEqual(len(patch), 1)
+        self.assertTrue(patch[0][1].endswith("/m1"))
+        self.assertEqual(ids(patch[0]), ["cf:reply:1"])  # 지난 글은 답글만
 
     def test_report_from_menu_and_refresh(self):
         with mock.patch.object(cf, "reveal_roll", lambda c: False):
@@ -194,7 +198,7 @@ class LatestAndMigrateTest(ConfessTest):
         self.sent.clear()
         self.assertEqual(cf.refresh_buttons(CFG), 1)
         self.assertEqual(self.sent[0][0], "PATCH")
-        self.assertEqual(len(self.sent[0][2]["components"][0]["components"]), 1)
+        self.assertEqual(len(self.sent[0][2]["components"][0]["components"]), 2)  # 하나뿐인 글 = 최신 글
         self.assertEqual(cf.refresh_buttons(CFG), 0)  # 한 번만
 
     def test_panel_is_short(self):
@@ -212,3 +216,17 @@ class LatestAndMigrateTest(ConfessTest):
         self.assertEqual(c["entries"]["1"]["u"], "9")
         self.assertIn("7", c["blocked"])
         self.assertTrue(st["mig"])
+
+
+class RefreshLatestTest(ConfessTest):
+    def test_refresh_puts_write_on_newest_only(self):
+        self.st["confess"] = {"next": 4, "blocked": {}, "last": {}, "entries": {
+            "1": {"u": "5", "at": 1, "st": "posted", "text": "a", "rep": [], "msg": "a1"},
+            "2": {"u": "5", "at": 1, "st": "posted", "text": "b", "rep": [], "msg": "b2"},
+            "3": {"u": "6", "at": 1, "st": "posted", "text": "r", "rep": [], "msg": "r3", "p": 2, "ch": "t"}}}
+        self.assertEqual(cf.refresh_buttons(CFG), 3)
+        by = {x[1].rsplit("/", 1)[1]: [b["custom_id"] for r in x[2]["components"] for b in r["components"]] for x in self.sent}
+        self.assertEqual(by["a1"], ["cf:reply:1"])
+        self.assertEqual(by["b2"], ["cf:write", "cf:reply:2"])
+        self.assertEqual(by["r3"], [])
+        self.assertEqual(self.st["confess"]["latest"]["n"], 2)
