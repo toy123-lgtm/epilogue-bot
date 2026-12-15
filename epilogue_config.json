@@ -148,13 +148,13 @@
     "channel_id": "1582408136269111306",
     "review_channel_id": "",
     "log_channel_id": "",
-    "cooldown_min": 5,
     "min_len": 5,
     "max_len": 1000,
     "banned_words": [],
     "block_links": true,
     "report_threshold": 3,
     "retention_days": 30,
-    "reveal_pct": 3
+    "reveal_pct": 3,
+    "cooldown_sec": 30
   }
 }

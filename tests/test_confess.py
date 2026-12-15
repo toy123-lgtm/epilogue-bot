@@ -16,8 +16,8 @@ class ConfessTest(unittest.TestCase):
     def setUp(self):
         self.st = {}
         self.sent = []
-        self.p = [mock.patch.object(bot, "load_state", lambda: self.st),
-                  mock.patch.object(bot, "save_state", lambda s: None),
+        self.p = [mock.patch.object(cf, "_load", lambda: self.st),
+                  mock.patch.object(cf, "_save", lambda s: None),
                   mock.patch.object(bot, "DRY", False),
                   mock.patch.object(bot, "log", lambda *a: None),
                   mock.patch.object(bot, "api", self.api)]
@@ -132,3 +132,21 @@ class ReplyLockTest(ConfessTest):
             raise RuntimeError("403")
         with mock.patch.object(bot, "api", api):
             self.assertIn("직접 설정", cf.lock_channel(CFG, "7", ["9"]))
+
+
+class StateFileTest(unittest.TestCase):
+    def test_separate_atomic_file(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(bot, "STATE_PATH", os.path.join(d, "state.json")), \
+                mock.patch.object(bot, "DRY", False):
+            self.assertEqual(cf.state_path(), os.path.join(d, "confess_state.json"))
+            self.assertEqual(cf._load(), {})
+            cf._save({"confess": {"next": 3}})
+            self.assertEqual(cf._load()["confess"]["next"], 3)
+            self.assertFalse(os.path.exists(cf.state_path() + ".tmp"))
+            self.assertFalse(os.path.exists(os.path.join(d, "state.json")))  # 주기 작업 기록은 건드리지 않음
+
+    def test_cooldown_is_30_seconds(self):
+        c = {"entries": {}, "blocked": {}, "last": {"5": 100_000}}
+        self.assertIn("30초", cf.validate(CFG, c, "5", "충분히 긴 글입니다", now=110_000))
+        self.assertIsNone(cf.validate(CFG, c, "5", "충분히 긴 글입니다", now=130_001))
