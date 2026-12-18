@@ -649,10 +649,10 @@ async def cmd_confess_lookup(inter: discord.Interaction, 번호: int):
     await reply(inter, confess.lookup, CFG, 번호, str(inter.user.id), roles_of(inter), runner=cwork)
 
 
-@tree.command(name="대숲숨김", description="(지정 1명) 대나무숲 글·답글을 번호로 삭제 (기록은 남아요)", guild=GUILD)
+@tree.command(name="대숲숨김", description="(지정 1명) 대나무숲 글·답글을 번호로 숨김 처리 (내용만 가리고 기록은 남아요)", guild=GUILD)
 @app_commands.default_permissions(manage_guild=True)
 async def cmd_confess_hide(inter: discord.Interaction, 번호: int):
-    await reply(inter, confess.delete, CFG, 번호, str(inter.user.id), roles_of(inter), runner=cwork)
+    await reply(inter, confess.hide, CFG, 번호, str(inter.user.id), roles_of(inter), runner=cwork)
 
 
 @tree.command(name="대숲차단", description="(운영진) 대나무숲 이용 제한 / 해제", guild=GUILD)
@@ -673,7 +673,7 @@ async def on_confess_button(inter, cid):
     if act == "rep":
         return await reply(inter, confess.report, CFG, n, uid, runner=cwork)
     if act == "del":
-        return await reply(inter, confess.delete, CFG, n, uid, roles, runner=cwork)
+        return await reply(inter, confess.hide, CFG, n, uid, roles, runner=cwork)
     if act in ("ok", "no"):
         try:
             await inter.response.defer(ephemeral=True)
