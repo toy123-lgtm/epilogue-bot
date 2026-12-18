@@ -113,6 +113,24 @@ class ReplyLockTest(ConfessTest):
         self.assertEqual(body["components"], [])  # 스레드 안 답글에는 버튼 없음
         self.assertEqual(self.st["confess"]["entries"]["2"]["ch"], "t9")
 
+    def test_delete_only_owner_keeps_record_and_removes_thread(self):
+        def api(method, path, body=None, **kw):
+            self.sent.append((method, path, body))
+            return {"id": "t9" if path.endswith("/threads") else "m%d" % len(self.sent)}
+        with mock.patch.object(cf, "reveal_roll", lambda c: False), mock.patch.object(bot, "api", api):
+            cf.submit(CFG, "5", "원글입니다 안녕하세요")
+            self.st["confess"]["last"].clear()
+            cf.submit(CFG, "6", "답글입니다 반가워요", parent=1)
+            self.assertIn("지정된 1명", cf.delete(CFG, 1, "8", ["9"]))  # 운영진 역할이어도 불가
+            self.assertEqual([x for x in self.sent if x[0] == "DELETE"], [])
+            self.assertIn("삭제했어요", cf.delete(CFG, 1, "7", []))
+            self.assertIn("이미 삭제", cf.delete(CFG, 1, "7", []))
+        dels = [x[1] for x in self.sent if x[0] == "DELETE"]
+        self.assertEqual(dels, ["/channels/100/messages/m1", "/channels/t9"])
+        ent = self.st["confess"]["entries"]
+        self.assertEqual((ent["1"]["st"], ent["2"]["st"]), ("removed", "removed"))
+        self.assertEqual(ent["1"]["u"], "5")  # 작성자 기록은 남음
+
     def test_reply_falls_back_when_thread_fails(self):
         def api(method, path, body=None, **kw):
             self.sent.append((method, path, body))

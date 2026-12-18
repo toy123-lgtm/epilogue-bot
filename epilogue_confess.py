@@ -392,21 +392,41 @@ def report(cfg, n, uid):
     return "신고했어요. 운영진이 확인할게요."
 
 
+def is_owner(cfg, uid):
+    """작성자 조회·글 삭제는 운영진 역할이 아니라 지정한 사용자 ID(lookup_user_ids)만."""
+    return str(uid) in set(map(str, conf(cfg)["lookup_user_ids"]))
+
+
 @locked
-def delete(cfg, n, uid, roles):
-    if not is_staff(cfg, roles):
-        return "운영진만 누를 수 있어요."
+def delete(cfg, n, uid, roles=None):
+    """글(또는 답글) 숨김=삭제. 채널 메시지와 붙어 있던 답글 스레드·답글을 지우고, 기록(작성자·본문)은 상태만 removed로 남김."""
+    if not is_owner(cfg, uid):
+        return "대숲 글 삭제는 지정된 1명만 쓸 수 있어요."
     st, c = _st()
     e = c["entries"].get(str(n))
     if not e:
         return "기록이 없는 글이에요."
-    if e.get("msg") and not bot.DRY:
+    if e.get("st") == "removed":
+        return f"#{n} 글은 이미 삭제된 상태예요."
+    ch = conf(cfg)["channel_id"]
+
+    def drop(path):
+        if bot.DRY:
+            return
         try:
-            bot.api("DELETE", f"/channels/{e.get('ch') or conf(cfg)['channel_id']}/messages/{e['msg']}", reason="대나무숲 신고 삭제")
+            bot.api("DELETE", path, reason="대나무숲 글 삭제")
         except Exception as ex:  # 이미 지워졌어도 기록은 정리
             bot.log(f"대숲 삭제 호출 실패(이미 지웠을 수 있음): {str(ex)[:80]}")
+    if e.get("msg"):
+        drop(f"/channels/{e.get('ch') or ch}/messages/{e['msg']}")
+    if e.get("th"):  # 원글을 지워도 스레드는 남으므로 스레드 채널도 지움(답글 전부 사라짐)
+        drop(f"/channels/{e['th']}")
+        for k, r in c["entries"].items():
+            if r.get("p") == int(n):
+                r["st"] = "removed"
     e["st"] = "removed"
     _save(st)
+    _log(cfg, f"🗑 <@{uid}>님이 대나무숲 #{n} 글을 삭제했어요.")
     return f"#{n} 글을 삭제했어요."
 
 
