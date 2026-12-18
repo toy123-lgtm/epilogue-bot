@@ -9,7 +9,8 @@ import epilogue_bot as bot  # noqa: E402
 import epilogue_confess as cf  # noqa: E402
 
 CFG = {"guild_id": "1", "staff_role_ids": ["9"],
-       "confess": {"enabled": True, "channel_id": "100", "banned_words": ["바보"], "reveal_pct": 3}}
+       "confess": {"enabled": True, "channel_id": "100", "banned_words": ["바보"], "reveal_pct": 3,
+                   "lookup_user_ids": ["7"]}}
 
 
 class ConfessTest(unittest.TestCase):
@@ -71,8 +72,10 @@ class ConfessTest(unittest.TestCase):
         self.assertIn("신고할 수 없", cf.report(CFG, 1, "5"))
         self.assertIn("신고했어요", cf.report(CFG, 1, "6"))
         self.assertIn("이미", cf.report(CFG, 1, "6"))
-        self.assertIn("운영진만", cf.lookup(CFG, 1, "6", ["1"]))
-        self.assertIn("<@5>", cf.lookup(CFG, 1, "7", ["9"]))
+        self.assertIn("지정된 1명", cf.lookup(CFG, 1, "6", ["1"]))
+        self.assertIn("지정된 1명", cf.lookup(CFG, 1, "8", ["9"]))  # 운영진 역할이어도 조회 불가
+        self.assertIn("<@5>", cf.lookup(CFG, 1, "7", []))
+        self.assertIn("지정된 1명", cf.lookup({**CFG, "confess": {**CFG["confess"], "lookup_user_ids": []}}, 1, "7", ["9"]))
 
     def test_block_and_purge(self):
         cf.set_block(CFG, "5", False, "7", ["9"])
