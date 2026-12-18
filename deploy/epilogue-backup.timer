@@ -1,0 +1,9 @@
+[Unit]
+Description=에필로그 봇 기록 백업 하루 1번
+
+[Timer]
+OnCalendar=*-*-* 04:10:00 Asia/Seoul
+Persistent=true
+
+[Install]
+WantedBy=timers.target
