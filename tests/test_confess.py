@@ -138,6 +138,16 @@ class ReplyLockTest(ConfessTest):
         self.assertIn("<@5>", cf.lookup(CFG, 1, "7", []))
         self.assertIn("내려갔거나", cf.submit(CFG, "9", "숨긴 글에 답글 시도입니다", parent=1))
 
+    def test_missing_channel_gives_friendly_error_and_rolls_back(self):
+        def api(method, path, body=None, **kw):  # 없는 채널(404)은 api()가 None을 돌려줌
+            self.sent.append((method, path, body))
+            return None
+        with mock.patch.object(cf, "reveal_roll", lambda c: False), mock.patch.object(bot, "api", api):
+            msg = cf.submit(CFG, "5", "없는 채널에 쓰는 글입니다")
+        self.assertIn("올리지 못했어요", msg)
+        c = self.st["confess"]
+        self.assertEqual((c["next"], c["entries"], c["last"]), (1, {}, {}))
+
     def test_reply_falls_back_when_thread_fails(self):
         def api(method, path, body=None, **kw):
             self.sent.append((method, path, body))

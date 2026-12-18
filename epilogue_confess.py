@@ -226,7 +226,10 @@ def _post_public(cfg, c, n, text, revealed_uid=None, parent=None, parent_msg=Non
             return bot.api("POST", f"/channels/{th}/messages", body)["id"], th
         if parent_msg:
             body["message_reference"] = {"message_id": parent_msg, "fail_if_not_exists": False}
-    mid = bot.api("POST", f"/channels/{ch}/messages", body)["id"]
+    res = bot.api("POST", f"/channels/{ch}/messages", body)
+    if not res:  # api()는 404(없는 채널)를 None으로 돌려줌
+        raise RuntimeError(f"대나무숲 채널({ch})을 찾을 수 없어요. 설정 confess.channel_id를 확인해 주세요")
+    mid = res["id"]
     prev = c.get("latest")
     pe_prev = c["entries"].get(str(prev["n"])) if prev else None
     if prev and not parent and (pe_prev or {}).get("st") == "posted":  # 새 글이 올라오면 직전 최신 글에서는 [글쓰기]를 떼어 최신 글에만 남김
@@ -322,7 +325,15 @@ def submit(cfg, uid, text, parent=None):
         e["st"] = "posted"
         e["rv_name"] = reveal_roll(cfg)
         if not bot.DRY:
-            e["msg"], e["ch"] = _post_public(cfg, c, n, text, uid if e["rv_name"] else None, **_public_args(c, e))
+            try:
+                e["msg"], e["ch"] = _post_public(cfg, c, n, text, uid if e["rv_name"] else None, **_public_args(c, e))
+            except Exception as ex:  # 게시 실패: 번호·쿨타임을 되돌려 글이 빈 기록으로 남지 않게 함
+                bot.log(f"대숲 게시 실패: {str(ex)[:120]}")
+                del c["entries"][str(n)]
+                c["next"] = n
+                c["last"].pop(uid, None)
+                _save(st)
+                return "글을 올리지 못했어요. 잠시 뒤 다시 시도하거나 운영진에게 알려 주세요."
         note = QUIET
     _save(st)
     return note
