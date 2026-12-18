@@ -228,7 +228,8 @@ def _post_public(cfg, c, n, text, revealed_uid=None, parent=None, parent_msg=Non
             body["message_reference"] = {"message_id": parent_msg, "fail_if_not_exists": False}
     mid = bot.api("POST", f"/channels/{ch}/messages", body)["id"]
     prev = c.get("latest")
-    if prev and not parent:  # 새 글이 올라오면 직전 최신 글에서는 [글쓰기]를 떼어 최신 글에만 남김
+    pe_prev = c["entries"].get(str(prev["n"])) if prev else None
+    if prev and not parent and (pe_prev or {}).get("st") == "posted":  # 새 글이 올라오면 직전 최신 글에서는 [글쓰기]를 떼어 최신 글에만 남김
         try:
             bot.api("PATCH", f"/channels/{ch}/messages/{prev['msg']}", {"components": _row(prev["n"])})
         except Exception as ex:
@@ -387,8 +388,8 @@ def report(cfg, n, uid):
         if e.get("msg"):
             link = f"https://discord.com/channels/{cfg['guild_id']}/{e.get('ch') or conf(cfg)['channel_id']}/{e['msg']}"
         flag = "‼️ 기준 도달" if k >= th else "첫 신고"
-        _log(cfg, f"🚩 대나무숲 #{n} 신고 {k}건 ({flag})\n{link}\n내용 확인 후 필요하면 [삭제]를 눌러 주세요. 작성자는 `/대숲확인 {n}`로 볼 수 있어요.",
-             [{"type": 1, "components": [_btn("🗑 삭제", f"cf:del:{n}", 4)]}])
+        _log(cfg, f"🚩 대나무숲 #{n} 신고 {k}건 ({flag})\n{link}\n내용 확인 후 필요하면 [숨김]을 눌러 주세요. 작성자는 `/대숲확인 {n}`로 볼 수 있어요.",
+             [{"type": 1, "components": [_btn("🙈 숨김", f"cf:del:{n}", 4)]}])
     return "신고했어요. 운영진이 확인할게요."
 
 
@@ -398,36 +399,31 @@ def is_owner(cfg, uid):
 
 
 @locked
-def delete(cfg, n, uid, roles=None):
-    """글(또는 답글) 숨김=삭제. 채널 메시지와 붙어 있던 답글 스레드·답글을 지우고, 기록(작성자·본문)은 상태만 removed로 남김."""
+def hide(cfg, n, uid, roles=None):
+    """글(또는 답글) 숨김. 채널 메시지 내용을 '숨김 처리된 글입니다'로 바꾸고 버튼을 뗌.
+    답글 스레드와 기존 답글은 그대로 두고, 기록(작성자·본문)도 유지(상태만 hidden). 숨긴 글에는 새 답글을 달 수 없음."""
     if not is_owner(cfg, uid):
-        return "대숲 글 삭제는 지정된 1명만 쓸 수 있어요."
+        return "대숲 글 숨김은 지정된 1명만 쓸 수 있어요."
     st, c = _st()
     e = c["entries"].get(str(n))
     if not e:
         return "기록이 없는 글이에요."
-    if e.get("st") == "removed":
-        return f"#{n} 글은 이미 삭제된 상태예요."
-    ch = conf(cfg)["channel_id"]
-
-    def drop(path):
-        if bot.DRY:
-            return
+    if e.get("st") == "hidden":
+        return f"#{n} 글은 이미 숨김 처리된 상태예요."
+    if e.get("st") != "posted":
+        return f"#{n} 글은 게시된 글이 아니라 숨길 수 없어요."
+    if e.get("msg") and not bot.DRY:
+        title = f"💬 답글 #{n}" if e.get("p") else f"🎋 대나무숲 #{n}"
         try:
-            bot.api("DELETE", path, reason="대나무숲 글 삭제")
-        except Exception as ex:  # 이미 지워졌어도 기록은 정리
-            bot.log(f"대숲 삭제 호출 실패(이미 지웠을 수 있음): {str(ex)[:80]}")
-    if e.get("msg"):
-        drop(f"/channels/{e.get('ch') or ch}/messages/{e['msg']}")
-    if e.get("th"):  # 원글을 지워도 스레드는 남으므로 스레드 채널도 지움(답글 전부 사라짐)
-        drop(f"/channels/{e['th']}")
-        for k, r in c["entries"].items():
-            if r.get("p") == int(n):
-                r["st"] = "removed"
-    e["st"] = "removed"
+            bot.api("PATCH", f"/channels/{e.get('ch') or conf(cfg)['channel_id']}/messages/{e['msg']}",
+                    {"embeds": [{"title": title, "description": "🙈 숨김 처리된 글입니다", "color": 0x808080}],
+                     "components": [], "allowed_mentions": {"parse": []}})
+        except Exception as ex:
+            return f"메시지를 바꾸지 못했어요(이미 지워졌거나 권한 문제): {str(ex)[:80]}"
+    e["st"] = "hidden"
     _save(st)
-    _log(cfg, f"🗑 <@{uid}>님이 대나무숲 #{n} 글을 삭제했어요.")
-    return f"#{n} 글을 삭제했어요."
+    _log(cfg, f"🙈 <@{uid}>님이 대나무숲 #{n} 글을 숨김 처리했어요.")
+    return f"#{n} 글을 숨김 처리했어요. (답글과 작성자 기록은 그대로예요)"
 
 
 @locked
@@ -440,7 +436,7 @@ def lookup(cfg, n, uid, roles):
     if not e:
         return f"#{n} 기록이 없어요 (번호가 틀렸거나 {conf(cfg)['retention_days']}일이 지나 삭제됨)."
     _log(cfg, f"🔎 <@{uid}>님이 대나무숲 #{n} 작성자를 조회했어요.")
-    names = {"pending": "검수 대기", "posted": "게시됨", "rejected": "반려됨", "removed": "삭제됨"}
+    names = {"pending": "검수 대기", "posted": "게시됨", "rejected": "반려됨", "removed": "삭제됨", "hidden": "숨김 처리됨"}
     return (f"#{n} 작성자: <@{e['u']}> (`{e['u']}`)\n상태: {names.get(e['st'], e['st'])} · 신고 {len(e['rep'])}건 · "
             f"<t:{e['at'] // 1000}:f>\n내용: {e['text'][:300]}")
 

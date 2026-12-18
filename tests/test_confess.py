@@ -113,7 +113,7 @@ class ReplyLockTest(ConfessTest):
         self.assertEqual(body["components"], [])  # 스레드 안 답글에는 버튼 없음
         self.assertEqual(self.st["confess"]["entries"]["2"]["ch"], "t9")
 
-    def test_delete_only_owner_keeps_record_and_removes_thread(self):
+    def test_hide_only_owner_keeps_record_and_thread(self):
         def api(method, path, body=None, **kw):
             self.sent.append((method, path, body))
             return {"id": "t9" if path.endswith("/threads") else "m%d" % len(self.sent)}
@@ -121,15 +121,22 @@ class ReplyLockTest(ConfessTest):
             cf.submit(CFG, "5", "원글입니다 안녕하세요")
             self.st["confess"]["last"].clear()
             cf.submit(CFG, "6", "답글입니다 반가워요", parent=1)
-            self.assertIn("지정된 1명", cf.delete(CFG, 1, "8", ["9"]))  # 운영진 역할이어도 불가
-            self.assertEqual([x for x in self.sent if x[0] == "DELETE"], [])
-            self.assertIn("삭제했어요", cf.delete(CFG, 1, "7", []))
-            self.assertIn("이미 삭제", cf.delete(CFG, 1, "7", []))
-        dels = [x[1] for x in self.sent if x[0] == "DELETE"]
-        self.assertEqual(dels, ["/channels/100/messages/m1", "/channels/t9"])
+            self.sent.clear()
+            self.assertIn("지정된 1명", cf.hide(CFG, 1, "8", ["9"]))  # 운영진 역할이어도 불가
+            self.assertEqual([x for x in self.sent if x[0] == "PATCH"], [])
+            self.assertIn("숨김 처리했어요", cf.hide(CFG, 1, "7", []))
+            self.assertIn("이미 숨김", cf.hide(CFG, 1, "7", []))
+        patch = [x for x in self.sent if x[0] == "PATCH"]
+        self.assertEqual(len(patch), 1)
+        self.assertEqual(patch[0][1], "/channels/100/messages/m1")
+        self.assertIn("숨김 처리된 글입니다", patch[0][2]["embeds"][0]["description"])
+        self.assertEqual(patch[0][2]["components"], [])
+        self.assertEqual([x for x in self.sent if x[0] == "DELETE"], [])  # 메시지·스레드는 지우지 않음
         ent = self.st["confess"]["entries"]
-        self.assertEqual((ent["1"]["st"], ent["2"]["st"]), ("removed", "removed"))
-        self.assertEqual(ent["1"]["u"], "5")  # 작성자 기록은 남음
+        self.assertEqual((ent["1"]["st"], ent["2"]["st"]), ("hidden", "posted"))  # 답글은 그대로
+        self.assertEqual((ent["1"]["u"], ent["1"]["text"]), ("5", "원글입니다 안녕하세요"))  # 기록 유지
+        self.assertIn("<@5>", cf.lookup(CFG, 1, "7", []))
+        self.assertIn("내려갔거나", cf.submit(CFG, "9", "숨긴 글에 답글 시도입니다", parent=1))
 
     def test_reply_falls_back_when_thread_fails(self):
         def api(method, path, body=None, **kw):
