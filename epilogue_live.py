@@ -649,6 +649,12 @@ async def cmd_confess_lookup(inter: discord.Interaction, 번호: int):
     await reply(inter, confess.lookup, CFG, 번호, str(inter.user.id), roles_of(inter), runner=cwork)
 
 
+@tree.command(name="대숲숨김", description="(지정 1명) 대나무숲 글·답글을 번호로 삭제 (기록은 남아요)", guild=GUILD)
+@app_commands.default_permissions(manage_guild=True)
+async def cmd_confess_hide(inter: discord.Interaction, 번호: int):
+    await reply(inter, confess.delete, CFG, 번호, str(inter.user.id), roles_of(inter), runner=cwork)
+
+
 @tree.command(name="대숲차단", description="(운영진) 대나무숲 이용 제한 / 해제", guild=GUILD)
 @app_commands.default_permissions(manage_guild=True)
 async def cmd_confess_block(inter: discord.Interaction, 대상: discord.Member, 해제: bool = False):
