@@ -1,0 +1,8 @@
+[Unit]
+Description=에필로그 봇 기록 백업
+
+[Service]
+Type=oneshot
+User=ubuntu
+EnvironmentFile=/etc/epilogue-bot.env
+ExecStart=/bin/bash /home/ubuntu/epilogue-bot/deploy/backup.sh

@@ -32,6 +32,7 @@ DEFAULTS = {
     "report_threshold": 3,
     "retention_days": 30,
     "reveal_pct": 3,  # 글마다 이 확률(%)로 작성자 실명 공개
+    "lookup_user_ids": [],  # 작성자 조회(/대숲확인)를 쓸 수 있는 사용자 ID. 비어 있으면 아무도 못 씀
 }
 LINK_RE = re.compile(r"https?://|discord\.gg/|www\.", re.I)
 DAY_MS = 86400 * 1000
@@ -411,9 +412,9 @@ def delete(cfg, n, uid, roles):
 
 @locked
 def lookup(cfg, n, uid, roles):
-    """운영진 전용 작성자 조회. 조회 사실은 로그 채널에 남김."""
-    if not is_staff(cfg, roles):
-        return "운영진만 쓸 수 있어요."
+    """작성자 조회. 운영진 역할이 아니라 지정한 사용자 ID(lookup_user_ids)만 가능. 조회 사실은 로그 채널에 남김."""
+    if str(uid) not in set(map(str, conf(cfg)["lookup_user_ids"])):
+        return "작성자 조회는 지정된 1명만 쓸 수 있어요."
     st, c = _st()
     e = c["entries"].get(str(n))
     if not e:

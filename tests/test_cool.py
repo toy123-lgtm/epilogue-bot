@@ -233,8 +233,9 @@ class RaidTest(unittest.TestCase):
     def test_stats_counts_without_ids(self):
         cool.record(self.cfg, "zakum", "5", ["6", "7"], "CH", now=self.t0)
         cool.record(self.cfg, "horntail", "8", [], "CH", now=self.t0)
-        cool.subscribe(self.cfg, "p1", "6")
-        cool.listing(self.cfg, "9", self.t0)
+        with mock.patch.object(cool, "now_ms", return_value=self.t0):  # subscribe·listing은 실제 현재 시각으로 집계하므로 t0 주로 고정
+            cool.subscribe(self.cfg, "p1", "6")
+            cool.listing(self.cfg, "9", self.t0)
         cool.due(self.cfg, self.t0 + 24 * H + 1)
         raw = bot.load_state()["raid"]["stats"]
         self.assertNotIn('"5"', str(raw))
