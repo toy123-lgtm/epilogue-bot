@@ -73,6 +73,10 @@ class DistUiTest(unittest.TestCase):
         self.assertIsNone(ui.parse_signed("abc"))
 
 
+async def _noop(*a, **kw):
+    return None
+
+
 class DistFlowTest(unittest.TestCase):
     """가짜 상호작용으로 버튼·입력창 흐름을 끝까지 돌려 봄."""
 
@@ -84,6 +88,13 @@ class DistFlowTest(unittest.TestCase):
         class Resp:
             def __init__(self):
                 self.calls = []
+                self.done = False
+
+            def is_done(self):
+                return self.done
+
+            async def defer(self, **kw):
+                self.done = True
 
             async def edit_message(self, **kw):
                 self.calls.append(("edit", kw))
@@ -99,7 +110,8 @@ class DistFlowTest(unittest.TestCase):
                 self.sent.append(kw)
 
         def inter(ch):
-            return NS(response=Resp(), user=NS(id=1), channel=ch)
+            return NS(response=Resp(), user=NS(id=1), channel=ch, guild=None,
+                      followup=NS(send=_noop), edit_original_response=_noop)
 
         async def run():
             st = ui.new_state(1, "토이")
@@ -115,7 +127,7 @@ class DistFlowTest(unittest.TestCase):
             m.price._value = "1억 2000만"
             m.fee._values = ["0"]
             m.inc._values = ["0"]
-            m.to._values = []
+            m.to._value = ""
             i2 = inter(ch)
             await m.on_submit(i2)
             self.assertEqual(st["items"][-1]["price"], 120_000_000)
@@ -126,7 +138,7 @@ class DistFlowTest(unittest.TestCase):
             m2.price._value = "가나다"
             m2.fee._values = ["5"]
             m2.inc._values = []
-            m2.to._values = []
+            m2.to._value = ""
             n = len(st["items"])
             await m2.on_submit(inter(ch))
             self.assertEqual(len(st["items"]), n)
@@ -137,4 +149,35 @@ class DistFlowTest(unittest.TestCase):
             i3 = inter(ch)
             await v.b_post.callback(i3)  # 비었으면 올리지 않음
             self.assertEqual(len(ch.sent), 1)
+            # 참여자 이름 입력: 서버 멤버에서 이름 일부로 찾음 (사람 선택 메뉴 대신)
+            members = [{"id": "11", "bot": False, "nick": "웅식/나로/18N", "username": "a"},
+                       {"id": "12", "bot": False, "nick": "추링/히어로/200", "username": "b"}]
+
+            async def fetch(g):
+                return members
+            ui.FETCH = fetch
+            st2 = ui.new_state(1, "토이")
+            v2 = ui.DistView(st2, "1")
+            pm = ui.PeopleModal(v2)
+            pm.names._value = "웅식 추링 없는사람"
+            await pm.on_submit(inter(ch))
+            self.assertEqual([p["key"] for p in st2["people"]], ["u:1", "u:11", "u:12"])
+            self.assertEqual(st2["people"][1]["label"], "웅식")
+            # 추가·감액: 참여자 이름으로 지정
+            em = ui.ExtraModal(v2)
+            em.who._value = "추링"
+            em.amount._value = "+50만"
+            await em.on_submit(inter(ch))
+            self.assertEqual(st2["extras"], {"u:12": 500_000})
+            em2 = ui.ExtraModal(v2)
+            em2.who._value = "모르는사람"
+            em2.amount._value = "+1만"
+            await em2.on_submit(inter(ch))
+            self.assertEqual(st2["extras"], {"u:12": 500_000})
+            # 인센티브 받을 사람도 이름으로
+            im = ui.ItemModal(v2)
+            im.name._value, im.price._value = "템", "1000만"
+            im.fee._values, im.inc._values, im.to._value = ["5"], ["5"], "웅식"
+            await im.on_submit(inter(ch))
+            self.assertEqual(st2["items"][-1]["to"], "u:11")
         asyncio.run(run())

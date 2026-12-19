@@ -1,5 +1,6 @@
 """분배표 만들기 (시안) 화면: 디스코드 안에서 구역별로 채우는 작성 화면. 저장·분배금 포럼 연결 없음(시안).
 진입: 스레드·소그룹 글의 [분배표 만들기] 버튼(tt:dist). 작성 화면은 누른 사람에게만 보이고, [분배표 올리기]는 그 스레드에 결과글만 올림."""
+import asyncio
 import copy
 
 import discord
@@ -10,6 +11,22 @@ import epilogue_dist as dist
 HAS_LABEL = hasattr(discord.ui, "Label")  # 입력창 안의 선택 목록은 discord.py 2.6 이상
 NONE = discord.AllowedMentions.none()
 BLURPLE = 0x5865F2
+FETCH = None  # 서버 멤버 전체를 가져오는 함수(guild) → [{id,bot,roles,nick,global_name,username}]. epilogue_live가 채움
+
+
+async def resolve(inter, text):
+    """이름 칸 글자를 서버 멤버와 맞춤. 디스코드 사람 선택 메뉴는 한글 검색 때 글자가 잘려 보여서 이름 입력으로 대신함.
+    ([(사람 ID, 표시 이름)], 안내할 문제 목록)"""
+    if FETCH is None:
+        return [], ["이 서버에서는 이름 찾기를 쓸 수 없어요."]
+    members = await asyncio.wait_for(FETCH(inter.guild), 30)
+    ids, problems = cool.match_names(members, text)
+    by = {str(m["id"]): m for m in members}
+    out = []
+    for i in ids:
+        m = by[i]
+        out.append((i, (m.get("nick") or m.get("global_name") or m.get("username") or i).split("/")[0]))
+    return out, problems
 
 
 def new_state(me, name):
@@ -49,7 +66,7 @@ def compose(st):
           for p in st["people"] if st["extras"].get(p["key"])]
     e.add_field(name=f"③ 참여자 {len(st['people'])}명", inline=False,
                 value=" · ".join(who(p) for p in st["people"]) + ("\n추가·감액: " + ", ".join(ex) if ex else "")
-                + "\n-# 위 목록에서 파티원을 고르면 들어와요. 기본은 모두 똑같이 나눠요.")
+                + "\n-# [③ 참여자 이름 추가]로 파티원 이름을 적으면 들어와요. 기본은 모두 똑같이 나눠요.")
     e.add_field(name="계산 결과", inline=False, value="\n".join(dist.summary_lines(r) + dist.hints(st["items"], st["people"])))
     return e, r
 
@@ -88,6 +105,8 @@ class Owned(discord.ui.View):
 
     async def refresh(self, inter):
         e, _ = compose(self.st)
+        if inter.response.is_done():  # 이름 찾느라 먼저 응답 예약한 경우
+            return await inter.edit_original_response(embed=e, view=self)
         await inter.response.edit_message(embed=e, view=self)
 
 
@@ -104,10 +123,11 @@ class ItemModal(discord.ui.Modal, title="아이템 추가"):
                 discord.SelectOption(label=l, value=str(v), default=(v == 5)) for l, v in dist.FEES])
             self.inc = discord.ui.Select(required=False, options=[
                 discord.SelectOption(label=l, value=str(v), default=(v == 0)) for l, v in dist.INCS])
-            self.to = discord.ui.UserSelect(required=False, min_values=0, max_values=1, placeholder="인센티브가 있을 때만")
             self.add_item(discord.ui.Label(text="수수료율", description="경매장 5%, 상점 판매는 0%", component=self.fee))
             self.add_item(discord.ui.Label(text="인센티브율 (판매해 준 사람 몫)", component=self.inc))
-            self.add_item(discord.ui.Label(text="인센티브 받을 사람", component=self.to))
+            self.to = discord.ui.TextInput(label="인센티브 받을 사람 (있을 때만)", required=False, max_length=30,
+                                           placeholder="예: 웅식  (이름 일부만 써도 돼요)")
+            self.add_item(self.to)
         else:
             self.fee = discord.ui.TextInput(label="수수료율 (%)", default="5", max_length=3, required=False)
             self.add_item(self.fee)
@@ -120,10 +140,15 @@ class ItemModal(discord.ui.Modal, title="아이템 추가"):
         if HAS_LABEL:
             item["fee"] = int((self.fee.values or ["5"])[0])
             item["inc"] = int((self.inc.values or ["0"])[0])
-            if self.to.values:
-                u = self.to.values[0]
-                item["to"] = f"u:{u.id}"
-                add_person(self.v.st, item["to"], getattr(u, "display_name", str(u.id)))
+            name = str(self.to.value or "").strip()
+            if name:
+                await inter.response.defer()  # 서버 멤버 조회가 3초 넘을 수 있어 먼저 응답 예약
+                found, problems = await resolve(inter, name)
+                if problems or len(found) != 1:
+                    return await inter.followup.send("인센티브 받을 사람을 확인해 주세요.\n" + "\n".join(
+                        problems or ["한 명만 적어 주세요."]), ephemeral=True)
+                item["to"] = f"u:{found[0][0]}"
+                add_person(self.v.st, item["to"], found[0][1])
         else:
             try:
                 item["fee"] = max(0, min(100, int(str(self.fee.value or "5"))))
@@ -155,12 +180,8 @@ class ExtraModal(discord.ui.Modal, title="추가·감액 지정"):
         super().__init__()
         self.v = view
         self.amount = discord.ui.TextInput(label="금액 (+는 더 지급, -는 감액, 0은 해제)", max_length=20, placeholder="+50만 또는 -30만")
-        if HAS_LABEL:
-            self.who = discord.ui.UserSelect(required=True, min_values=1, max_values=1)
-            self.add_item(discord.ui.Label(text="누구에게?", component=self.who))
-        else:
-            self.who = discord.ui.TextInput(label="참여자 닉네임", max_length=30)
-            self.add_item(self.who)
+        self.who = discord.ui.TextInput(label="누구에게? (참여자 이름)", max_length=30, placeholder="예: 웅식  (이름 일부만 써도 돼요)")
+        self.add_item(self.who)
         self.add_item(self.amount)
 
     async def on_submit(self, inter):
@@ -168,15 +189,15 @@ class ExtraModal(discord.ui.Modal, title="추가·감액 지정"):
         if v is None:
             return await inter.response.send_message("금액을 다시 확인해 주세요. (예: +50만)", ephemeral=True)
         st = self.v.st
-        if HAS_LABEL:
-            u = self.who.values[0]
-            key = f"u:{u.id}"
-            add_person(st, key, getattr(u, "display_name", str(u.id)))
-        else:
-            name = str(self.who.value).strip()
-            key = next((p["key"] for p in st["people"] if p["label"] == name), None)
-            if not key:
-                return await inter.response.send_message("참여자에 없는 이름이에요.", ephemeral=True)
+        name = "".join(str(self.who.value).split()).lower()
+        hit = [p for p in st["people"] if name and name in "".join(p["label"].split()).lower()]
+        exact = [p for p in hit if "".join(p["label"].split()).lower() == name]
+        hit = exact or hit
+        if len(hit) != 1:
+            return await inter.response.send_message(
+                "참여자에 없는 이름이에요. 먼저 [③ 참여자 이름 추가]로 넣어 주세요." if not hit else
+                f"{len(hit)}명이 해당돼요 ({', '.join(p['label'] for p in hit[:5])}). 조금 더 적어 주세요.", ephemeral=True)
+        key = hit[0]["key"]
         if v:
             st["extras"][key] = v
         else:
@@ -184,16 +205,37 @@ class ExtraModal(discord.ui.Modal, title="추가·감액 지정"):
         await self.v.refresh(inter)
 
 
+class PeopleModal(discord.ui.Modal, title="참여자 이름 추가"):
+    def __init__(self, view):
+        super().__init__()
+        self.v = view
+        self.names = discord.ui.TextInput(label="파티원 이름 (띄어쓰기로 구분)", placeholder="예: 웅식 추링 토벤  (이름 일부만 써도 돼요)",
+                                          style=discord.TextStyle.paragraph, max_length=500)
+        self.add_item(self.names)
+
+    async def on_submit(self, inter):
+        await inter.response.defer()  # 서버 멤버 조회가 3초 넘을 수 있어 먼저 응답 예약
+        try:
+            found, problems = await resolve(inter, str(self.names.value))
+        except discord.Forbidden:
+            return await inter.followup.send("봇이 서버 멤버 목록을 볼 권한이 없어요. 개발자 포털에서 SERVER MEMBERS INTENT를 켜 주세요.",
+                                             ephemeral=True)
+        except Exception as e:
+            return await inter.followup.send(f"이름을 확인하지 못했어요: {str(e)[:120]}", ephemeral=True)
+        for i, label in found:
+            add_person(self.v.st, f"u:{i}", label)
+        await self.v.refresh(inter)
+        if problems:
+            await inter.followup.send("이름을 확인해 주세요. (찾은 사람은 이미 넣었어요)\n" + "\n".join(problems), ephemeral=True)
+
+
 class DistView(Owned):
     def __init__(self, st, owner):
         super().__init__(st, owner)
 
-    @discord.ui.select(cls=discord.ui.UserSelect, placeholder="③ 참여자 고르기 (파티원 전체)", min_values=1, max_values=25, row=0)
-    async def pick(self, inter, sel):
-        for u in sel.values:
-            if not getattr(u, "bot", False):
-                add_person(self.st, f"u:{u.id}", getattr(u, "display_name", str(u.id)))
-        await self.refresh(inter)
+    @discord.ui.button(label="③ 참여자 이름 추가", style=discord.ButtonStyle.primary, row=0)
+    async def b_people(self, inter, _):
+        await inter.response.send_modal(PeopleModal(self))
 
     @discord.ui.button(label="+ 아이템 추가", style=discord.ButtonStyle.primary, row=1)
     async def b_item(self, inter, _):
