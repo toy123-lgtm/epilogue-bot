@@ -10,7 +10,7 @@
   자동 갱신 주간 일정표(/일정표), /쿨타임, /달력, /입장버튼
 - 소그룹-대화 새 글마다 봇이 [이 멤버로 입장 기록]·[이 멤버로 기타 분배글] 버튼을 자동으로 달고, 글에 태그된 사람·댓글 단 사람을 후보로 미리 채움.
   입장 기록 화면의 [🔊 음성채널 사람 불러오기]는 접속자를 후보로 채우고 구경꾼은 빼서 확정 (음성 상태 인텐트 사용)
-- 소그룹 글·파티 스레드(·config thread_tools.panel_parent_ids 아래 비공개 스레드)에 [📣 멤버 전체 태그]·[➕ 멤버 추가] 버튼:
+- 소그룹 글(·config thread_tools.panel_parent_ids 아래 비공개 스레드)에 [📣 멤버 전체 태그]·[➕ 멤버 추가]·[➖ 멤버 제외] 버튼:
   그 스레드 멤버만 멘션(스레드 밖·길드 전체 알림 없음), 기본은 스레드 멤버만 누를 수 있음(thread_tools.who=anyone이면 누구나)
 - 대나무숲(익명 글쓰기, 3% 확률 실명 공개, 검수·신고·작성자 조회): epilogue_confess.py, /대나무숲·/대숲패널\n- 기존 epilogue_bot.py auto 작업을 2분마다 실행, 새 분배금 글·가입 인증 반응은 바로 처리
 
@@ -607,19 +607,22 @@ async def on_thread_tool(inter, cid):
     if cid == "tt:tag":
         await inter.response.defer(ephemeral=True, thinking=True)
         return await inter.followup.send(await work(cool.tag_all, CFG, tid, uid, me), ephemeral=True, allowed_mentions=NONE)
-    if cid == "tt:add":
+    if cid in ("tt:add", "tt:del"):
         members = await work(cool.thread_member_ids, CFG, tid, me)
         if not cool.tt_allowed(CFG, uid, members):
-            return await safe_send(inter, "이 스레드 멤버만 사람을 추가할 수 있어요.")
+            return await safe_send(inter, "이 스레드 멤버만 쓸 수 있어요.")
+        add = cid == "tt:add"
         v = discord.ui.View(timeout=None)
-        v.add_item(discord.ui.UserSelect(placeholder="이 스레드에 추가할 사람 고르기", min_values=1, max_values=25,
-                                         custom_id="tt:sel"))
-        return await inter.response.send_message("➕ **누구를 이 스레드에 넣을까요?**", view=v, ephemeral=True)
-    if cid == "tt:sel":
+        v.add_item(discord.ui.UserSelect(placeholder="추가할 사람 고르기" if add else "뺄 사람 고르기",
+                                         min_values=1, max_values=25, custom_id="tt:sel" if add else "tt:rm"))
+        return await inter.response.send_message("➕ **누구를 넣을까요?**" if add else "➖ **누구를 뺄까요?**",
+                                                 view=v, ephemeral=True)
+    if cid in ("tt:sel", "tt:rm"):
         res = ((inter.data or {}).get("resolved") or {}).get("users", {})
         ids = [str(u) for u in (inter.data or {}).get("values", []) if not res.get(str(u), {}).get("bot")]
-        await inter.response.edit_message(content="추가 중…", view=None)
-        note = await work(cool.tt_add_members, CFG, tid, uid, ids, me)
+        await inter.response.edit_message(content="처리 중…", view=None)
+        fn = cool.tt_add_members if cid == "tt:sel" else cool.tt_remove_members
+        note = await work(fn, CFG, tid, uid, ids, me)
         return await inter.edit_original_response(content=note, allowed_mentions=NONE)
 
 

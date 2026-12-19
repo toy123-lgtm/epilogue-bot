@@ -14,7 +14,7 @@ ME = "999"
 
 class Fake:
     def __init__(self, members=None, fail=False, parties=None):
-        self.members, self.fail, self.sent, self.put = members or [], fail, [], []
+        self.members, self.fail, self.sent, self.put, self.deleted = members or [], fail, [], [], []
         self.parties = parties or {}
 
     def api(self, method, path, body=None, **kw):
@@ -28,6 +28,9 @@ class Fake:
             return []
         if method == "PUT":
             self.put.append(path.rsplit("/", 1)[1])
+            return None
+        if method == "DELETE":
+            self.deleted.append(path.rsplit("/", 1)[1])
             return None
         if method == "POST":
             self.sent.append(body)
@@ -110,17 +113,39 @@ class AddMembersTest(unittest.TestCase):
         self.assertEqual(f.put, [])
 
 
+class RemoveMembersTest(unittest.TestCase):
+    def test_removes_only_current_members(self):
+        with Fake(["1", "2", "3"]) as f:
+            note = cool.tt_remove_members(CFG, "9", "1", ["2", "2", "8"], ME)
+        self.assertEqual(f.deleted, ["2"])
+        self.assertIn("<@2>", note)
+
+    def test_non_member_refused(self):
+        with Fake(["2"]) as f:
+            self.assertIn("멤버만", cool.tt_remove_members(CFG, "9", "1", ["2"], ME))
+        self.assertEqual(f.deleted, [])
+
+    def test_nobody_to_remove(self):
+        with Fake(["1"]) as f:
+            self.assertIn("뺄 사람이 없어요", cool.tt_remove_members(CFG, "9", "1", ["5"], ME))
+        self.assertEqual(f.deleted, [])
+
+    def test_party_thread_points_to_card(self):
+        parties = {"p1": {"raid": "zakum", "members": ["1", "2"], "ch": "9", "parent": "55"}}
+        with Fake(["1", "2"], parties=parties) as f:
+            self.assertIn("내 기록 빼기", cool.tt_remove_members(CFG, "9", "1", ["2"], ME))
+        self.assertEqual(f.deleted, [])
+
+
 class ButtonsTest(unittest.TestCase):
     def test_group_and_party_buttons(self):
         ids = [c["custom_id"] for c in cool.group_buttons(CFG)["components"]]
-        self.assertEqual(ids, ["grp:rec", "grp:xd", "tt:tag", "tt:add"])
+        self.assertEqual(ids, ["grp:rec", "grp:xd", "tt:tag", "tt:add", "tt:del"])
         with mock.patch.object(cool, "next_at", lambda cfg, p: 0), mock.patch.object(cool, "label", lambda c, k: k), \
                 mock.patch.object(cool, "_who", lambda *a, **k: ""):
             p = {"raid": "zakum", "at": 0, "members": ["1"], "by": "1", "ch": "9", "parent": "55"}
             rows = cool.card({}, "p1", p)["components"]
-            self.assertEqual([c["custom_id"] for c in rows[1]["components"]][-1], "tt:tag")
-            rows = cool.card({}, "p1", dict(p, parent=None))["components"]  # 공개 카드엔 없음
-            self.assertNotIn("tt:tag", [c["custom_id"] for r in rows for c in r["components"]])
+            self.assertNotIn("tt:tag", [c["custom_id"] for r in rows for c in r["components"]])  # 파티 스레드 카드엔 없음
         self.assertTrue(all(len(r["components"]) <= 5 for r in rows))
 
     def test_conf_default_members(self):
