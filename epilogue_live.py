@@ -10,6 +10,8 @@
   자동 갱신 주간 일정표(/일정표), /쿨타임, /달력, /입장버튼
 - 소그룹-대화 새 글마다 봇이 [이 멤버로 입장 기록]·[이 멤버로 기타 분배글] 버튼을 자동으로 달고, 글에 태그된 사람·댓글 단 사람을 후보로 미리 채움.
   입장 기록 화면의 [🔊 음성채널 사람 불러오기]는 접속자를 후보로 채우고 구경꾼은 빼서 확정 (음성 상태 인텐트 사용)
+- 소그룹 글(·config thread_tools.panel_parent_ids 아래 비공개 스레드)에 [📣 멤버 전체 태그]·[➕ 멤버 추가]·[➖ 멤버 제외] 버튼:
+  그 스레드 멤버만 멘션(스레드 밖·길드 전체 알림 없음), 기본은 스레드 멤버만 누를 수 있음(thread_tools.who=anyone이면 누구나)
 - 대나무숲(익명 글쓰기, 3% 확률 실명 공개, 검수·신고·작성자 조회): epilogue_confess.py, /대나무숲·/대숲패널\n- 기존 epilogue_bot.py auto 작업을 2분마다 실행, 새 분배금 글·가입 인증 반응은 바로 처리
 
 실행: python epilogue_live.py epilogue_config.json
@@ -599,6 +601,31 @@ async def on_group_button(inter, cid):
         return await inter.response.send_modal(PostModal("", {}, submit))
 
 
+async def on_thread_tool(inter, cid):
+    """[📣 멤버 전체 태그]·[➕ 멤버 추가] (tt:). 대상 스레드 = 버튼이 달린 채널. 권한은 config thread_tools.who (기본 스레드 멤버만)."""
+    uid, tid, me = str(inter.user.id), str(inter.channel_id), str(client.user.id)
+    if cid == "tt:tag":
+        await inter.response.defer(ephemeral=True, thinking=True)
+        return await inter.followup.send(await work(cool.tag_all, CFG, tid, uid, me), ephemeral=True, allowed_mentions=NONE)
+    if cid in ("tt:add", "tt:del"):
+        members = await work(cool.thread_member_ids, CFG, tid, me)
+        if not cool.tt_allowed(CFG, uid, members):
+            return await safe_send(inter, "이 스레드 멤버만 쓸 수 있어요.")
+        add = cid == "tt:add"
+        v = discord.ui.View(timeout=None)
+        v.add_item(discord.ui.UserSelect(placeholder="추가할 사람 고르기" if add else "뺄 사람 고르기",
+                                         min_values=1, max_values=25, custom_id="tt:sel" if add else "tt:rm"))
+        return await inter.response.send_message("➕ **누구를 넣을까요?**" if add else "➖ **누구를 뺄까요?**",
+                                                 view=v, ephemeral=True)
+    if cid in ("tt:sel", "tt:rm"):
+        res = ((inter.data or {}).get("resolved") or {}).get("users", {})
+        ids = [str(u) for u in (inter.data or {}).get("values", []) if not res.get(str(u), {}).get("bot")]
+        await inter.response.edit_message(content="처리 중…", view=None)
+        fn = cool.tt_add_members if cid == "tt:sel" else cool.tt_remove_members
+        note = await work(fn, CFG, tid, uid, ids, me)
+        return await inter.edit_original_response(content=note, allowed_mentions=NONE)
+
+
 class ConfessModal(discord.ui.Modal):
     """대나무숲 입력창. 실명 공개 확률을 입력창 제목·안내에 항상 보여줌."""
 
@@ -703,6 +730,12 @@ async def on_interaction(inter: discord.Interaction):
         except Exception as e:
             logging.exception("소그룹 버튼 처리 실패")
             return await safe_send(inter, f"처리 중 오류가 났어요: {str(e)[:150]}")
+    if cid.startswith("tt:"):
+        try:
+            return await on_thread_tool(inter, cid)
+        except Exception as e:
+            logging.exception("스레드 버튼 처리 실패")
+            return await safe_send(inter, f"처리 중 오류가 났어요: {str(e)[:150]}")
     if cid.startswith("cf:"):
         try:
             return await on_confess_button(inter, cid)
@@ -763,6 +796,11 @@ async def on_thread_create(thread: discord.Thread):
     if str(thread.parent_id) in cool.group_forums(CFG):  # 소그룹-대화 새 글: 입장 기록·분배글 버튼 자동으로 달기
         await asyncio.sleep(2)  # 첫 글이 다 올라올 때까지 잠깐 대기
         await work(cool.group_intro, CFG, str(thread.id))
+        return
+    if (thread.type == discord.ChannelType.private_thread and thread.owner_id != client.user.id
+            and str(thread.parent_id) in cool.tt_conf(CFG)["parent_ids"]):  # 사람이 만든 비공개 스레드: 멤버 태그·추가 버튼
+        await asyncio.sleep(2)
+        await work(cool.tt_post_panel, CFG, str(thread.id))
         return
     forums = set(CFG.get("distribute", {}).get("forum_channel_ids") or CFG["forum_channel_ids"])
     if str(thread.parent_id) in forums:

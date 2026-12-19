@@ -157,5 +157,9 @@
     "reveal_pct": 3,
     "lookup_user_ids": ["516208115222446090"],
     "cooldown_sec": 30
+  },
+  "thread_tools": {
+    "who": "members",
+    "panel_parent_ids": []
   }
 }
