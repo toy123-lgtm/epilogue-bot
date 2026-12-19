@@ -213,18 +213,22 @@ async def cmd_usage(inter: discord.Interaction, 보기: app_commands.Choice[str]
     await owner_run(go)(inter)
 
 
-@tree.command(name="입장버튼", description="(운영진) 이 채널에 레이드 입장 기록 버튼판 올리기", guild=GUILD)
-@app_commands.default_permissions(manage_guild=True)
+@tree.command(name="입장버튼", description="(토이 전용) 이 채널에 레이드 입장 기록 버튼판 올리기", guild=GUILD)
+@app_commands.default_permissions(administrator=True)
 async def cmd_panel(inter: discord.Interaction):
+    if not usage.is_owner(CFG, inter.user.id):
+        return await safe_send(inter, OWNER_ONLY)
     def post():
         bot.api("POST", f"/channels/{inter.channel_id}/messages", cool.panel(CFG))
         return "버튼판을 올렸어요. 고정(핀)해 두면 찾기 쉬워요."
     await reply(inter, post)
 
 
-@tree.command(name="일정표", description="(운영진) 이 채널에 레이드 일정 보기 버튼(내 일정·달력) 올리기", guild=GUILD)
-@app_commands.default_permissions(manage_guild=True)
+@tree.command(name="일정표", description="(토이 전용) 이 채널에 레이드 일정 보기 버튼(내 일정·달력) 올리기", guild=GUILD)
+@app_commands.default_permissions(administrator=True)
 async def cmd_board(inter: discord.Interaction):
+    if not usage.is_owner(CFG, inter.user.id):
+        return await safe_send(inter, OWNER_ONLY)
     def post():
         msg = bot.api("POST", f"/channels/{inter.channel_id}/messages",
                       {"content": "📅 일정표 준비 중…", "allowed_mentions": {"parse": []}})
@@ -734,27 +738,35 @@ async def ctx_confess_report(inter: discord.Interaction, message: discord.Messag
     await reply(inter, confess.report_msg, CFG, str(message.id), str(inter.user.id), runner=cwork)
 
 
-@tree.command(name="대숲잠금", description="(운영진) 대나무숲 채널의 일반 채팅·스레드 만들기 막기 (봇만 글 올림)", guild=GUILD)
-@app_commands.default_permissions(manage_guild=True)
+@tree.command(name="대숲잠금", description="(토이 전용) 대나무숲 채널의 일반 채팅·스레드 만들기 막기 (봇만 글 올림)", guild=GUILD)
+@app_commands.default_permissions(administrator=True)
 async def cmd_confess_lock(inter: discord.Interaction):
+    if not usage.is_owner(CFG, inter.user.id):
+        return await safe_send(inter, OWNER_ONLY)
     await reply(inter, confess.lock_channel, CFG, str(inter.user.id), roles_of(inter), runner=cwork)
 
 
-@tree.command(name="대숲확인", description="(운영진) 대나무숲 글 작성자 조회 (조회 기록이 로그 채널에 남아요)", guild=GUILD)
-@app_commands.default_permissions(manage_guild=True)
+@tree.command(name="대숲확인", description="(토이 전용) 대나무숲 글 작성자 조회 (조회 기록이 로그 채널에 남아요)", guild=GUILD)
+@app_commands.default_permissions(administrator=True)
 async def cmd_confess_lookup(inter: discord.Interaction, 번호: int):
+    if not usage.is_owner(CFG, inter.user.id):
+        return await safe_send(inter, OWNER_ONLY)
     await reply(inter, confess.lookup, CFG, 번호, str(inter.user.id), roles_of(inter), runner=cwork)
 
 
-@tree.command(name="대숲숨김", description="(지정 1명) 대나무숲 글·답글을 번호로 숨김 처리 (내용만 가리고 기록은 남아요)", guild=GUILD)
-@app_commands.default_permissions(manage_guild=True)
+@tree.command(name="대숲숨김", description="(토이 전용) 대나무숲 글·답글을 번호로 숨김 처리 (내용만 가리고 기록은 남아요)", guild=GUILD)
+@app_commands.default_permissions(administrator=True)
 async def cmd_confess_hide(inter: discord.Interaction, 번호: int):
+    if not usage.is_owner(CFG, inter.user.id):
+        return await safe_send(inter, OWNER_ONLY)
     await reply(inter, confess.hide, CFG, 번호, str(inter.user.id), roles_of(inter), runner=cwork)
 
 
-@tree.command(name="대숲차단", description="(운영진) 대나무숲 이용 제한 / 해제", guild=GUILD)
-@app_commands.default_permissions(manage_guild=True)
+@tree.command(name="대숲차단", description="(토이 전용) 대나무숲 이용 제한 / 해제", guild=GUILD)
+@app_commands.default_permissions(administrator=True)
 async def cmd_confess_block(inter: discord.Interaction, 대상: discord.Member, 해제: bool = False):
+    if not usage.is_owner(CFG, inter.user.id):
+        return await safe_send(inter, OWNER_ONLY)
     await reply(inter, confess.set_block, CFG, str(대상.id), 해제, str(inter.user.id), roles_of(inter), runner=cwork)
 
 
