@@ -477,6 +477,8 @@ def dist_click(cfg, tid, mid, slot, uid, role_ids):
         return False, "원글 수정으로 대상에서 빠진 사람이에요.", None
     x["t"] = None if x.get("t") else int(time.time() * 1000)
     log(f"{tid}: 버튼 체크 {'완료' if x['t'] else '취소'}")
+    import epilogue_usage
+    epilogue_usage.add("dist", uid, f"<@{x['u']}> 몫 {'✅ 지급 체크' if x['t'] else '↩️ 체크 취소'} (분배글 <#{tid}>)")
     if DRY:
         return True, None, None
     save_state(st)
