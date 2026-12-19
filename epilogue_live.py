@@ -129,15 +129,6 @@ async def safe_send(inter, text):
         logging.exception("안내 전송 실패")
 
 
-@tree.command(name="분배표시안", description="분배표 만들기 시안 (스레드 안에서, 나에게만 보여요 · 저장 안 됨)", guild=GUILD)
-async def cmd_dist_preview(inter: discord.Interaction):
-    try:
-        await dist_ui.start(inter)
-    except Exception:
-        logging.exception("분배표 시안 실패")
-        await safe_send(inter, "처리 중 오류가 났어요.")
-
-
 @tree.command(name="쿨타임", description="내 레이드별 다음 입장 가능 시각 (나에게만 보여요)", guild=GUILD)
 async def cmd_cool(inter: discord.Interaction):
     await reply(inter, cool.listing, CFG, str(inter.user.id))
@@ -614,6 +605,8 @@ async def on_group_button(inter, cid):
 async def on_thread_tool(inter, cid):
     """[📣 멤버 전체 태그]·[➕ 멤버 추가] (tt:). 대상 스레드 = 버튼이 달린 채널. 권한은 config thread_tools.who (기본 스레드 멤버만)."""
     uid, tid, me = str(inter.user.id), str(inter.channel_id), str(client.user.id)
+    if cid == "tt:dist":
+        return await dist_ui.start(inter)
     if cid == "tt:tag":
         await inter.response.defer(ephemeral=True, thinking=True)
         return await inter.followup.send(await work(cool.tag_all, CFG, tid, uid, me), ephemeral=True, allowed_mentions=NONE)
