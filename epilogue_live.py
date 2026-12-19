@@ -31,6 +31,7 @@ from discord import app_commands
 import epilogue_bot as bot
 import epilogue_confess as confess
 import epilogue_cool as cool
+import epilogue_dist_ui as dist_ui
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 CFG_PATH = sys.argv[1] if len(sys.argv) > 1 else "epilogue_config.json"
@@ -126,6 +127,15 @@ async def safe_send(inter, text):
             await inter.response.send_message(text, ephemeral=True, allowed_mentions=NONE)
     except discord.HTTPException:
         logging.exception("안내 전송 실패")
+
+
+@tree.command(name="분배표시안", description="분배표 만들기 시안 (스레드 안에서, 나에게만 보여요 · 저장 안 됨)", guild=GUILD)
+async def cmd_dist_preview(inter: discord.Interaction):
+    try:
+        await dist_ui.start(inter)
+    except Exception:
+        logging.exception("분배표 시안 실패")
+        await safe_send(inter, "처리 중 오류가 났어요.")
 
 
 @tree.command(name="쿨타임", description="내 레이드별 다음 입장 가능 시각 (나에게만 보여요)", guild=GUILD)
