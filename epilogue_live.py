@@ -75,9 +75,7 @@ def run_task(task):
 
 @tree.command(name="미지급", description="내가 아직 못 받은 / 안 보낸 분배금 목록 (나에게만 보여요)", guild=GUILD)
 async def cmd_unpaid(inter: discord.Interaction):
-    text = await work(bot.my_unpaid, str(inter.user.id))
-    await inter.response.send_message(text, ephemeral=True,
-                                      allowed_mentions=discord.AllowedMentions.none())
+    await reply(inter, bot.my_unpaid, str(inter.user.id))  # 먼저 응답 예약 → 작업이 밀려도 3초 제한에 안 걸림
 
 
 NONE = discord.AllowedMentions.none()
@@ -602,6 +600,36 @@ async def on_group_button(inter, cid):
         return await inter.response.send_modal(PostModal("", {}, submit))
 
 
+class ThreadNamesModal(discord.ui.Modal):
+    """스레드 [➕ 멤버 추가]·[➖ 멤버 제외]: 이름을 적어 처리 (제외는 이 스레드 멤버 중에서만 찾음)."""
+
+    def __init__(self, add):
+        super().__init__(title="멤버 추가" if add else "멤버 제외")
+        self.add = add
+        self.names = discord.ui.TextInput(label="추가할 이름 (띄어쓰기로 구분)" if add else "뺄 이름 (띄어쓰기로 구분)",
+                                          placeholder="예: 웅식 추링  (이름 일부만 써도 돼요)",
+                                          style=discord.TextStyle.paragraph, max_length=500)
+        self.add_item(self.names)
+
+    async def on_submit(self, inter):
+        await inter.response.defer(ephemeral=True, thinking=True)
+        tid, uid, me = str(inter.channel_id), str(inter.user.id), str(client.user.id)
+        try:
+            members = await asyncio.wait_for(fetch_all_members(inter.guild), 30)
+            if not self.add:
+                inside = set(await work(cool.thread_member_ids, CFG, tid, me))
+                members = [m for m in members if str(m["id"]) in inside]
+            ids, problems = cool.match_names(members, str(self.names.value))
+        except discord.Forbidden:
+            return await safe_send(inter, "봇이 서버 멤버 목록을 볼 권한이 없어요. 개발자 포털에서 SERVER MEMBERS INTENT를 켜 주세요.")
+        except Exception as e:
+            logging.exception("스레드 멤버 이름 조회 실패")
+            return await safe_send(inter, f"이름을 확인하지 못했어요: {str(e)[:120]}")
+        if problems:
+            return await safe_send(inter, "이름을 확인해 주세요.\n" + "\n".join(problems))
+        await reply(inter, cool.tt_add_members if self.add else cool.tt_remove_members, CFG, tid, uid, ids, me)
+
+
 async def on_thread_tool(inter, cid):
     """[📣 멤버 전체 태그]·[➕ 멤버 추가] (tt:). 대상 스레드 = 버튼이 달린 채널. 권한은 config thread_tools.who (기본 스레드 멤버만)."""
     uid, tid, me = str(inter.user.id), str(inter.channel_id), str(client.user.id)
@@ -611,15 +639,8 @@ async def on_thread_tool(inter, cid):
         await inter.response.defer(ephemeral=True, thinking=True)
         return await inter.followup.send(await work(cool.tag_all, CFG, tid, uid, me), ephemeral=True, allowed_mentions=NONE)
     if cid in ("tt:add", "tt:del"):
-        members = await work(cool.thread_member_ids, CFG, tid, me)
-        if not cool.tt_allowed(CFG, uid, members):
-            return await safe_send(inter, "이 스레드 멤버만 쓸 수 있어요.")
-        add = cid == "tt:add"
-        v = discord.ui.View(timeout=None)
-        v.add_item(discord.ui.UserSelect(placeholder="추가할 사람 고르기" if add else "뺄 사람 고르기",
-                                         min_values=1, max_values=25, custom_id="tt:sel" if add else "tt:rm"))
-        return await inter.response.send_message("➕ **누구를 넣을까요?**" if add else "➖ **누구를 뺄까요?**",
-                                                 view=v, ephemeral=True)
+        # 사람 선택 메뉴는 한글 검색 때 글자가 잘려 보여서 이름 입력창으로. 입력창은 바로 열려 3초 제한에도 안 걸림
+        return await inter.response.send_modal(ThreadNamesModal(cid == "tt:add"))
     if cid in ("tt:sel", "tt:rm"):
         res = ((inter.data or {}).get("resolved") or {}).get("users", {})
         ids = [str(u) for u in (inter.data or {}).get("values", []) if not res.get(str(u), {}).get("bot")]
