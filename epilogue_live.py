@@ -21,9 +21,12 @@ import asyncio
 import io
 import json
 import logging
+import itertools
+import queue
 import sys
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 
 import discord
 from discord import app_commands
@@ -39,14 +42,44 @@ with open(CFG_PATH, encoding="utf-8") as f:
     CFG = json.load(f)
 INTERVAL = int(CFG.get("live", {}).get("interval_sec", 120))
 
-# 기록 파일을 읽고 쓰는 작업은 모두 이 스레드 하나에서 차례로 실행 (동시 수정 방지)
-WORKER = ThreadPoolExecutor(max_workers=1)
+
+class PriorityWorker:
+    """기록 파일을 읽고 쓰는 작업은 모두 이 스레드 하나에서 차례로 실행 (동시 수정 방지).
+    단, 사람이 누른 버튼·명령(우선 0)은 줄 서 있는 주기 작업(우선 1)보다 먼저 처리.
+    (예전엔 2분마다 도는 auto가 길어지면 버튼이 그 뒤에 줄 서서 반응이 느렸음)"""
+
+    def __init__(self):
+        self.q = queue.PriorityQueue()
+        self.seq = itertools.count()
+        threading.Thread(target=self._run, name="state-worker", daemon=True).start()
+
+    def submit(self, prio, fn, *args):
+        fut = Future()
+        self.q.put((prio, next(self.seq), time.time(), fn, args, fut))
+        return fut
+
+    def _run(self):
+        while True:
+            prio, _, t0, fn, args, fut = self.q.get()
+            if not fut.set_running_or_notify_cancel():
+                continue
+            wait = time.time() - t0
+            if prio == 0 and wait >= 2:
+                logging.warning("버튼 작업 대기 %.1f초 (%s)", wait, getattr(fn, "__name__", fn))
+            try:
+                fut.set_result(fn(*args))
+            except BaseException as e:  # SystemExit(토큰 오류)도 기다리는 쪽으로 넘김
+                fut.set_exception(e)
+
+
+WORKER = PriorityWorker()
 # 대나무숲 전용 스레드: 주기 작업(auto)이 오래 걸려도 대나무숲 글·답글이 줄 서지 않게 따로 둠 (기록 파일도 별도)
 CONFESS_WORKER = ThreadPoolExecutor(max_workers=2)
 
 intents = discord.Intents.none()
 intents.guilds = True            # 포럼 새 글(thread_create)
 intents.guild_reactions = True   # 가입-인증 반응
+intents.guild_messages = True    # 가입-인증 새 글 알림용 (글 내용은 안 읽음 → 개발자 포털 설정 불필요)
 intents.voice_states = True      # 음성채널 접속자 후보 (비특권 인텐트, 개발자 포털 설정 불필요)
 client = discord.Client(intents=intents)
 tree = app_commands.CommandTree(client)
@@ -56,21 +89,33 @@ wake = asyncio.Event()
 
 
 async def work(fn, *args):
-    return await asyncio.get_running_loop().run_in_executor(WORKER, fn, *args)
+    """사람이 누른 버튼·명령용 (먼저 처리)."""
+    return await asyncio.wrap_future(WORKER.submit(0, fn, *args))
+
+
+async def bg(fn, *args):
+    """주기 작업용 (버튼 작업이 줄 서 있으면 그 뒤에)."""
+    return await asyncio.wrap_future(WORKER.submit(1, fn, *args))
 
 
 async def cwork(fn, *args):
     return await asyncio.get_running_loop().run_in_executor(CONFESS_WORKER, fn, *args)
 
 
-def run_task(task):
+def run_task(task, parts=None):
+    c0, w0, t0 = bot.API_STATS["calls"], bot.API_STATS["wait"], time.time()
     try:
-        bot.run_task(CFG, task)
+        bot.run_task(CFG, task, parts=parts)
     except SystemExit:  # 토큰 오류: 알림은 이미 보냄. 프로세스를 끝내 systemd가 재시작하게 함
         logging.error("토큰 오류로 종료")
         raise
     except Exception as e:
         logging.exception("%s 실패: %s", task, e)
+    finally:  # 단계별 소요 시간 (느려질 때 journalctl -u epilogue-bot 로 확인)
+        took = time.time() - t0
+        (logging.warning if took >= 20 else logging.info)(
+            "작업 %s%s: %.1f초 · API %d회 · 요청 제한 대기 %.1f초", task, f"({parts[0]})" if parts else "", took,
+            bot.API_STATS["calls"] - c0, bot.API_STATS["wait"] - w0)
 
 
 @tree.command(name="미지급", description="내가 아직 못 받은 / 안 보낸 분배금 목록 (나에게만 보여요)", guild=GUILD)
@@ -477,7 +522,7 @@ async def on_extra_pick(inter, key):
     ids = [str(u) for u in data.get("values", []) if str(u) not in bots]
 
     async def submit(minter, fields):
-        await reply(minter, lambda *a: cool.extra_post(*a, src=src), CFG, key, str(minter.user.id), ids, fields)
+        await reply(minter, cool.extra_post, CFG, key, str(minter.user.id), ids, fields)  # /기타분배는 원본 글 없음
     await inter.response.send_modal(PostModal("", {}, submit))
 
 
@@ -842,10 +887,22 @@ async def on_raw_thread_delete(ev: discord.RawThreadDeleteEvent):
 
 
 @client.event
+async def on_message(msg: discord.Message):
+    """가입-인증 채널에 새 글이 오면 바로 안내 이모지(✅🎫⚔️)를 달러 verify 실행."""
+    if str(msg.channel.id) == CFG["verify_channel_id"] and not msg.author.bot:
+        pending.add("verify")
+        wake.set()
+
+
+@client.event
 async def on_raw_reaction_add(ev: discord.RawReactionActionEvent):
     if str(ev.channel_id) == CFG["verify_channel_id"] and ev.user_id != client.user.id:
         pending.add("verify")
         wake.set()
+
+
+VERIFY_SWEEP_SEC = 3600
+verify_swept = 0.0
 
 
 async def scheduler():
@@ -859,15 +916,23 @@ async def scheduler():
             pass
         wake.clear()
         if time.time() - last >= INTERVAL:
-            pending.clear()
             last = time.time()
-            tasks = ["auto"]
-        else:
-            tasks = sorted(pending)
+            # auto를 단계별로 나눠 넣음: 단계 사이사이 버튼 작업이 끼어들 수 있게.
+            # 가입 인증(verify)은 새 글·반응이 생겼을 때만 하고, 놓친 게 없게 1시간에 한 번 전체 확인
+            global verify_swept
+            sweep = time.time() - verify_swept >= VERIFY_SWEEP_SEC
+            if sweep:
+                verify_swept = time.time()
+                pending.add("verify")
+            jobs = [("auto", [p]) for p in bot.AUTO_PARTS if p != "verify"]
+            jobs += [(t, None) for t in sorted(pending)]
             pending.clear()
-        for t in tasks:
+        else:
+            jobs = [(t, None) for t in sorted(pending)]
+            pending.clear()
+        for t, parts in jobs:
             try:
-                await work(run_task, t)
+                await bg(run_task, t, parts)
             except SystemExit:
                 await client.close()
                 return
@@ -876,12 +941,12 @@ async def scheduler():
 async def cool_loop():
     await client.wait_until_ready()
     try:  # 켜질 때 일정표를 1번 다시 그림 (버튼이 바뀌었으면 기존 메시지에 반영)
-        await work(cool.refresh_board, CFG)
+        await bg(cool.refresh_board, CFG)
     except Exception:
         logging.exception("일정표 갱신 실패")
     while not client.is_closed():
         try:
-            await work(cool.due, CFG)
+            await bg(cool.due, CFG)
         except Exception:
             logging.exception("쿨타임 알림 실패")
         await asyncio.sleep(60)

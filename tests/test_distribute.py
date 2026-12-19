@@ -145,7 +145,7 @@ class Base(unittest.TestCase):
         os.close(fd)
         os.remove(self.state)
         for name, val in (("api", self.d), ("notify", lambda cfg, text: self.notes.append(text)),
-                          ("STATE_PATH", self.state), ("DRY", False)):
+                          ("STATE_PATH", self.state), ("DRY", False), ("DIST_SEEN", {})):
             p = mock.patch.object(bot, name, val)
             p.start()
             self.addCleanup(p.stop)
@@ -438,6 +438,17 @@ class ButtonTest(Base):
         bot.dist_toggle(self.cfg, tid, mid, 1, AUTHOR, [])  # 다시 누르면 취소
         self.assertIn("(1/2 완료)", self.body(tid))
         self.assertEqual(self.d.threads[tid]["applied_tags"], [TAG_UNPAID])
+
+
+    def test_button_threads_rechecked_only_every_few_minutes(self):
+        tid = self.d.post([user("20")])
+        bot.distribute(self.cfg)
+        self.d.calls.clear()
+        bot.distribute(self.cfg)  # 방금 확인한 버튼식 글은 다시 조회하지 않음
+        self.assertFalse([c for c in self.d.calls if f"/channels/{tid}/" in c[1]])
+        bot.DIST_SEEN[tid] -= 11 * 60  # 10분 지나면 다시 확인
+        bot.distribute(self.cfg)
+        self.assertIn(("GET", f"/channels/{tid}/messages/{tid}"), self.d.calls)
 
 
 class RaidPostTest(Base):
