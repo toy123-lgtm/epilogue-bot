@@ -279,7 +279,8 @@ def card(cfg, pid, p):
                         "emoji": {"name": "📝"}})
         rows.append({"type": 1, "components": [  # 한 줄에 버튼 5개까지라 둘째 줄
             {"type": 2, "style": 2, "custom_id": f"raid:draw:{pid}", "label": "아이템 추첨", "emoji": {"name": "🎲"}},
-            {"type": 2, "style": 2, "custom_id": f"raid:add:{pid}", "label": "인원 추가", "emoji": {"name": "➕"}}]})
+            {"type": 2, "style": 2, "custom_id": f"raid:add:{pid}", "label": "인원 추가", "emoji": {"name": "➕"}}]
+            + (tt_buttons(add=False) if p.get("parent") else [])})  # 파티 스레드: 멤버 전체 태그
     return {"content": body[:1990], "components": rows, "allowed_mentions": {"parse": []}}
 
 
@@ -1320,7 +1321,8 @@ def group_members(cfg, tid, limit=24):
 def group_buttons(cfg):
     return {"type": 1, "components": [
         {"type": 2, "style": 1, "custom_id": "grp:rec", "label": "이 멤버로 입장 기록", "emoji": {"name": "🗓️"}},
-        {"type": 2, "style": 2, "custom_id": "grp:xd", "label": "이 멤버로 기타 분배글", "emoji": {"name": "💰"}}]}
+        {"type": 2, "style": 2, "custom_id": "grp:xd", "label": "이 멤버로 기타 분배글", "emoji": {"name": "💰"}}]
+        + tt_buttons()}
 
 
 def group_intro(cfg, tid):
@@ -1334,3 +1336,132 @@ def group_intro(cfg, tid):
     except RuntimeError as e:
         bot.log(f"소그룹 안내 버튼 달기 실패 ({str(e)[:100]})")
         return False
+
+
+# ---------- 스레드 멤버 도구 (📣 멤버 전체 태그 · ➕ 멤버 추가) ----------
+# 소그룹 글·파티 스레드처럼 몇 명끼리 쓰는 스레드에서 버튼 한 번으로 그 스레드 멤버만 부르거나 사람을 더함.
+# 멘션은 allowed_mentions로 그 멤버 ID만 허용해 @everyone·역할·스레드 밖 사람에게는 알림이 가지 않음.
+
+TAG_MAX = 50  # 한 번에 부를 최대 인원 (소규모 스레드용, 메시지 2개 안쪽)
+
+
+def tt_conf(cfg):
+    c = cfg.get("thread_tools") or {}
+    return {"who": c.get("who", "members"),  # members = 그 스레드 멤버만 누를 수 있음 / anyone = 누구나
+            "parent_ids": {str(x) for x in (c.get("panel_parent_ids") or [])}}
+
+
+def tt_buttons(add=True):
+    btns = [{"type": 2, "style": 2, "custom_id": "tt:tag", "label": "멤버 전체 태그", "emoji": {"name": "📣"}}]
+    if add:
+        btns.append({"type": 2, "style": 2, "custom_id": "tt:add", "label": "멤버 추가", "emoji": {"name": "➕"}})
+    return btns
+
+
+def tt_panel():
+    """버튼만 달린 짧은 안내 (봇이 만들지 않은 비공개 스레드용)."""
+    return {"content": "-# 이 스레드 멤버를 한 번에 부르거나 사람을 더할 수 있어요. 스레드 밖에는 알림이 가지 않아요.",
+            "components": [{"type": 1, "components": tt_buttons()}], "allowed_mentions": {"parse": []}}
+
+
+def tt_post_panel(cfg, tid):
+    try:
+        bot.thread_call(tid, "POST", f"/channels/{tid}/messages", tt_panel())
+        return True
+    except RuntimeError as e:
+        bot.log(f"스레드 버튼 달기 실패 ({str(e)[:100]})")
+        return False
+
+
+def _party_of(tid):
+    _, r = _st()
+    for p in r["parties"].values():
+        if p.get("parent") and p.get("ch") == str(tid):
+            return p
+    return None
+
+
+def thread_member_ids(cfg, tid, me=None):
+    """스레드 멤버 ID 목록. 디스코드 스레드 멤버 목록을 먼저 읽고, 못 읽으면(서버 멤버 인텐트 꺼짐 등)
+    파티 스레드는 입장 기록의 파티원, 그 밖은 첫 글 태그·글쓴이·댓글 단 사람으로 대신함. 봇 자신은 뺌."""
+    ids = None
+    try:
+        rows = bot.api("GET", f"/channels/{tid}/thread-members")
+        if rows is not None:
+            ids = [str(m.get("user_id") or m.get("id")) for m in rows]
+    except RuntimeError as e:
+        bot.log(f"스레드 멤버 목록 읽기 실패 → 대신 추정 ({str(e)[:80]})")
+    if ids is None:
+        p = _party_of(tid)
+        ids = list(p["members"]) if p and p["members"] != "all" else group_members(cfg, tid, limit=TAG_MAX * 2)
+    out = []
+    for u in ids:
+        if u and u != str(me) and u not in out:
+            out.append(u)
+    return out
+
+
+def tt_allowed(cfg, uid, members):
+    return tt_conf(cfg)["who"] == "anyone" or str(uid) in members
+
+
+def tag_bodies(uid, ids):
+    """멤버 전체 태그 메시지. 누른 사람은 빼고, 허용 멘션은 이 사람들뿐."""
+    ids = [u for u in ids if u != str(uid)][:TAG_MAX]
+    if not ids:
+        return []
+    out, cur = [], []
+    for u in ids:  # 2000자 제한: 25명씩 끊어서
+        cur.append(u)
+        if len(cur) == 25:
+            out.append(cur)
+            cur = []
+    if cur:
+        out.append(cur)
+    bodies = []
+    for i, chunk in enumerate(out):
+        head = f"📣 <@{uid}>님이 이 스레드 멤버를 불렀어요\n" if i == 0 else ""
+        bodies.append({"content": head + " ".join(f"<@{u}>" for u in chunk),
+                       "allowed_mentions": {"parse": [], "users": chunk}})
+    return bodies
+
+
+def tag_all(cfg, tid, uid, me=None):
+    """[📣 멤버 전체 태그]. 반환: 누른 사람에게만 보일 안내."""
+    members = thread_member_ids(cfg, tid, me)
+    if not tt_allowed(cfg, uid, members):
+        return "이 스레드 멤버만 누를 수 있어요."
+    bodies = tag_bodies(uid, members)
+    if not bodies:
+        return "부를 다른 멤버가 없어요."
+    for b in bodies:
+        bot.thread_call(tid, "POST", f"/channels/{tid}/messages", b)
+    n = sum(len(b["allowed_mentions"]["users"]) for b in bodies)
+    bot.log(f"스레드 멤버 태그: {n}명")
+    return f"{n}명을 불렀어요."
+
+
+def tt_add_members(cfg, tid, uid, ids, me=None):
+    """[➕ 멤버 추가]에서 고른 사람을 스레드에 넣음. 파티 스레드는 입장 기록에도 넣어야 해서 카드의 [인원 추가]로 안내."""
+    members = thread_member_ids(cfg, tid, me)
+    if not tt_allowed(cfg, uid, members):
+        return "이 스레드 멤버만 사람을 추가할 수 있어요."
+    if _party_of(tid):
+        return "파티 스레드는 카드의 **➕ 인원 추가**로 넣어 주세요. 입장 기록에도 같이 들어가요."
+    new = [u for u in dict.fromkeys(str(i) for i in ids) if u not in members]
+    if not new:
+        return "추가할 새 사람이 없어요. 이미 멤버이거나 고르지 않았어요."
+    ok, bad = [], []
+    for u in new:
+        try:
+            bot.thread_call(tid, "PUT", f"/channels/{tid}/thread-members/{u}")
+            ok.append(u)
+        except RuntimeError as e:
+            bot.log(f"스레드 멤버 추가 실패 ({str(e)[:80]})")
+            bad.append(u)
+    lines = []
+    if ok:
+        lines.append("추가했어요: " + " ".join(f"<@{u}>" for u in ok))
+    if bad:
+        lines.append("못 넣었어요 (봇 권한 부족 등): " + " ".join(f"<@{u}>" for u in bad))
+    return "\n".join(lines)
