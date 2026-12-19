@@ -1362,12 +1362,19 @@ def tt_panel():
 
 
 def tt_post_panel(cfg, tid):
+    """버튼 메시지를 올리고 고정함(대화가 몰려도 위에 남도록). 고정 실패는 버튼 게시에 영향 없음."""
     try:
-        bot.thread_call(tid, "POST", f"/channels/{tid}/messages", tt_panel())
-        return True
+        msg = bot.thread_call(tid, "POST", f"/channels/{tid}/messages", tt_panel())
     except RuntimeError as e:
         bot.log(f"스레드 버튼 달기 실패 ({str(e)[:100]})")
         return False
+    mid = (msg or {}).get("id")
+    if mid:
+        try:
+            bot.thread_call(tid, "PUT", f"/channels/{tid}/pins/{mid}")
+        except RuntimeError as e:
+            bot.log(f"스레드 버튼 고정 실패 — 봇에 메시지 고정/관리 권한 필요 ({str(e)[:100]})")
+    return True
 
 
 def _party_of(tid):
