@@ -494,6 +494,9 @@ async def fetch_all_members(guild):
         after = int(page[-1]["user"]["id"])
 
 
+dist_ui.FETCH = fetch_all_members  # 분배표 화면의 이름 찾기
+
+
 @tree.command(name="추첨", description="나누기 어려운 아이템을 고른 사람 중 무작위로 뽑기 (결과는 이 채널에 보여요)", guild=GUILD)
 @app_commands.describe(아이템="비우면 대상을 고른 뒤 입력창에서 적어요 (예: 자쿰투구)", 인원="당첨 인원 (기본 1명)",
                        역할="비우면 사람 선택 메뉴가 떠요. 역할을 고르면 그 역할 전체 중에서 바로 뽑아요 (예: 길드원)")
