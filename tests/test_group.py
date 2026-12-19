@@ -94,3 +94,23 @@ class ExtrasListTest(unittest.TestCase):
     def test_raid_content_uses_raid_forum(self):
         with mock.patch.object(cool, "forum_for", lambda cfg, key: ({"id": "f", "name": key}, ["t"])):
             self.assertEqual(cool.extra_forum({}, "zakum")[1], ["t"])
+
+
+class PanelPinTest(unittest.TestCase):
+    def test_panel_posted_then_pinned(self):
+        calls = []
+
+        def fake(tid, method, path, body=None, **kw):
+            calls.append((method, path))
+            return {"id": "m1"} if method == "POST" else None
+        with mock.patch.object(bot, "thread_call", fake):
+            self.assertTrue(cool.tt_post_panel({}, "t1"))
+        self.assertEqual(calls, [("POST", "/channels/t1/messages"), ("PUT", "/channels/t1/pins/m1")])
+
+    def test_pin_failure_keeps_panel(self):
+        def fake(tid, method, path, body=None, **kw):
+            if method == "PUT":
+                raise RuntimeError("50013 Missing Permissions")
+            return {"id": "m1"}
+        with mock.patch.object(bot, "thread_call", fake):
+            self.assertTrue(cool.tt_post_panel({}, "t1"))
