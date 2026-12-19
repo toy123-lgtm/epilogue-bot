@@ -33,13 +33,13 @@ class UsageTest(unittest.TestCase):
         self.assertTrue(usage.is_owner({"confess": {"lookup_user_ids": ["5"]}}, "5"))
 
     def test_report_lists_used_and_unused(self):
-        usage.add("cmd:쿨타임", "7", now=1_000_000_000_000)
+        usage.add("cmd:달력", "7", now=1_000_000_000_000)
         usage.add("dist", "7", "<@8> 몫 ✅ 지급 체크 (분배글 <#9>)", now=1_000_000_000_000)
         now = 1_000_000_000_000 + 3600_000
         s = usage.report(CFG, "요약", 14, now)
-        self.assertIn("/쿨타임 — 1회·1명", s)
+        self.assertIn("/달력 — 1회·1명", s)
         self.assertIn("안 쓰인 것", s)
-        self.assertNotIn("/쿨타임,", s.split("안 쓰인 것")[1])
+        self.assertNotIn("/달력", usage.report(CFG, "미사용", 14, now))
         self.assertIn("<@7> → <@8>", usage.report(CFG, "분배표", 14, now))
         self.assertIn("<@7> 2회", usage.report(CFG, "사람별", 14, now))
 
