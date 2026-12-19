@@ -18,8 +18,8 @@ _LOCK = threading.Lock()
 
 # 키 → 이름. 여기에 없는 키는 '미사용 후보' 목록에 안 나옴 (새 기능을 넣으면 여기에도 추가)
 COMMANDS = {
-    "cmd:미지급": "/미지급", "cmd:쿨타임": "/쿨타임", "cmd:달력": "/달력", "cmd:추첨": "/추첨", "cmd:기타분배": "/기타분배",
-    "cmd:대나무숲": "/대나무숲", "cmd:통계": "/통계", "cmd:사용기록": "/사용기록", "cmd:입장버튼": "/입장버튼",
+    "cmd:미지급": "/미지급", "cmd:달력": "/달력", "cmd:추첨": "/추첨",
+    "cmd:대나무숲": "/대나무숲", "cmd:사용기록": "/사용기록", "cmd:입장버튼": "/입장버튼",
     "cmd:일정표": "/일정표", "cmd:대숲패널": "/대숲패널", "cmd:대숲잠금": "/대숲잠금", "cmd:대숲확인": "/대숲확인",
     "cmd:대숲숨김": "/대숲숨김", "cmd:대숲차단": "/대숲차단",
 }
@@ -138,19 +138,19 @@ def report(cfg, mode="요약", days=14, now=None):
         a["u"].add(e["u"])
         a["last"] = max(a["last"], e["t"])
 
-    def block(title, cat):
-        used = sorted(((k, agg[k]) for k in cat if k in agg), key=lambda kv: -kv[1]["n"])
-        out = [f"**{title}**"]
-        out += [f"{cat[k]} — {a['n']}회·{len(a['u'])}명 (마지막 {_when(a['last'])})" for k, a in used] or ["(없음)"]
-        return out
     unused = [LABEL[k] for k in LABEL if k not in agg]
-    lines = [head] + block("명령어", COMMANDS) + block("버튼", BUTTONS)
+    if mode == "미사용":
+        return "\n".join([head, f"**안 쓰인 것 {len(unused)}개**"] + [f"- {x}" for x in unused])[:1900]
+    used = sorted(agg.items(), key=lambda kv: -kv[1]["n"])
+    lines = [head, f"**쓰인 것 {len(used)}개 · 안 쓰인 것 {len(unused)}개** (전체 {len(LABEL)}개)"]
+    lines += [f"{LABEL.get(k, k)} — {a['n']}회·{len(a['u'])}명" for k, a in used[:12]]
+    if len(used) > 12:
+        lines.append(f"…외 {len(used) - 12}개")
     lags = sorted(e["ms"] for e in ev if "ms" in e)
     if lags:
-        lines.append(f"**봇이 누름을 받기까지(디스코드→봇)** 중간 {lags[len(lags)//2]}ms · 90% {lags[int(len(lags)*0.9)]}ms · 최대 {lags[-1]}ms ({len(lags)}건)")
-    lines.append(f"**안 쓰인 것 {len(unused)}개**: " + (", ".join(unused) or "없음"))
+        lines.append(f"**봇이 누름을 받기까지** 중간 {lags[len(lags)//2]}ms · 90% {lags[int(len(lags)*0.9)]}ms · 최대 {lags[-1]}ms ({len(lags)}건)")
     days_logged = (now - since) / DAY
     if days_logged < days:
         lines.append(f"-# 기록이 {days_logged:.1f}일치뿐이라 '안 쓰인 것'은 참고만 하세요. 2주 이상 쌓인 뒤 판단 권장.")
-    lines.append("-# `/사용기록 보기:사람별` 누가 썼는지 · `보기:분배표` 분배표 버튼을 누가 누구 몫으로 눌렀는지")
+    lines.append("-# `보기:미사용` 안 쓰인 목록 · `보기:사람별` 누가 썼는지 · `보기:분배표` 분배표 버튼 누가 누구 몫")
     return "\n".join(lines)[:1900]

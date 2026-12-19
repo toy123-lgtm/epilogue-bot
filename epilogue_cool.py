@@ -258,7 +258,7 @@ def panel(cfg):
                        "파티가 **입장하면 한 명만** 그 레이드 버튼을 누르고 같이 간 사람을 골라 주세요.\n"
                        "다시 들어갈 수 있는 시각에 이 채널에 **한 번만** 알려요. "
                        "멘션은 파티 카드에서 **🔔 알림 받기**를 누른 사람만 받아요.\n"
-                       "-# 재입장 대기: " + " · ".join(lines) + " · 내 일정: `/쿨타임` · 월간: `/달력`",
+                       "-# 재입장 대기: " + " · ".join(lines) + " · 월간: `/달력`",
             "components": board_buttons(cfg), "allowed_mentions": {"parse": []}}
 
 
@@ -337,13 +337,13 @@ def board(cfg):
     return {"content": "📅 **레이드 일정 보기** (누른 사람에게만 보여요)\n"
                        "• **이번 주 내 일정**: 내가 같이 간 파티가 언제부터 다시 입장 가능한지\n"
                        "• **이번 달 달력**: 내 파티 일정을 달력으로\n"
-                       "-# 레이드별 남은 시간만 빠르게 보려면 `/쿨타임`",
+                       "-# 이번 달 달력은 `/달력`",
             "components": BOARD_BUTTONS, "allowed_mentions": {"parse": []}}
 
 
 # 주간 일정표 아래 버튼. custom_id로 처리해서 봇을 다시 켜도 그대로 동작함.
 # 버튼을 바꾸면 BOARD_VER를 올려야 기존 일정표 메시지에 반영됨 (내용이 같으면 수정을 생략하므로)
-BOARD_VER = "3"
+BOARD_VER = "4"
 BOARD_BUTTONS = [{"type": 1, "components": [
     {"type": 2, "style": 1, "custom_id": "raid:week:", "label": "이번 주 내 일정", "emoji": {"name": "📅"}},
     {"type": 2, "style": 2, "custom_id": "raid:cal:", "label": "이번 달 달력", "emoji": {"name": "📆"}}]}]

@@ -7,7 +7,7 @@
 - 입장 카드 [📝 분배글 만들기] → 봇이 분배금 포럼에 글을 대신 올리고 체크리스트(글쓴이 = 누른 사람)
 - 입장 카드 [🎲 아이템 추첨] / /추첨 : 나누기 어려운 드랍템을 파티원(또는 고른 사람) 중 무작위로 뽑아 결과를 모두 보이게 게시
 - 레이드 입장 기록: 버튼판에서 파티 단위 기록 → 재입장 가능 시각에 채널 알림(🔔 누른 사람만 멘션, DM 없음),
-  자동 갱신 주간 일정표(/일정표), /쿨타임, /달력, /입장버튼
+  자동 갱신 주간 일정표(/일정표), /달력, /입장버튼
 - 소그룹-대화 새 글마다 봇이 [이 멤버로 입장 기록]·[이 멤버로 기타 분배글] 버튼을 자동으로 달고, 글에 태그된 사람·댓글 단 사람을 후보로 미리 채움.
   입장 기록 화면의 [🔊 음성채널 사람 불러오기]는 접속자를 후보로 채우고 구경꾼은 빼서 확정 (음성 상태 인텐트 사용)
 - 소그룹 글(·config thread_tools.panel_parent_ids 아래 비공개 스레드)에 [📣 멤버 전체 태그]·[➕ 멤버 추가]·[➖ 멤버 제외] 버튼:
@@ -173,11 +173,6 @@ async def safe_send(inter, text):
         logging.exception("안내 전송 실패")
 
 
-@tree.command(name="쿨타임", description="내 레이드별 다음 입장 가능 시각 (나에게만 보여요)", guild=GUILD)
-async def cmd_cool(inter: discord.Interaction):
-    await reply(inter, cool.listing, CFG, str(inter.user.id))
-
-
 @tree.command(name="달력", description="이번 달 내 레이드 입장 가능 일정 달력 (나에게만 보여요)", guild=GUILD)
 async def cmd_month(inter: discord.Interaction):
     await send_month(inter)
@@ -207,18 +202,10 @@ def owner_run(fn):
     return run
 
 
-@tree.command(name="통계", description="(토이 전용) 레이드 입장 기록 기능 사용 현황 (나에게만 보여요)", guild=GUILD)
-@app_commands.default_permissions(administrator=True)
-async def cmd_stats(inter: discord.Interaction):
-    async def go(i):
-        await reply(i, cool.stats_text, CFG)
-    await owner_run(go)(inter)
-
-
 @tree.command(name="사용기록", description="(토이 전용) 명령어·버튼 사용 기록: 누가 뭘 썼고 뭐가 안 쓰이는지 (나에게만 보여요)", guild=GUILD)
 @app_commands.default_permissions(administrator=True)
-@app_commands.describe(보기="요약(기본) / 사람별 / 분배표(누가 누구 몫 버튼을 눌렀는지)", 일수="최근 며칠 (기본 14)")
-@app_commands.choices(보기=[app_commands.Choice(name=n, value=n) for n in ("요약", "사람별", "분배표")])
+@app_commands.describe(보기="요약(기본) / 미사용 / 사람별 / 분배표(누가 누구 몫 버튼을 눌렀는지)", 일수="최근 며칠 (기본 14)")
+@app_commands.choices(보기=[app_commands.Choice(name=n, value=n) for n in ("요약", "미사용", "사람별", "분배표")])
 async def cmd_usage(inter: discord.Interaction, 보기: app_commands.Choice[str] | None = None,
                     일수: app_commands.Range[int, 1, 60] = 14):
     async def go(i):
@@ -547,15 +534,6 @@ async def on_extra_pick(inter, key):
     async def submit(minter, fields):
         await reply(minter, cool.extra_post, CFG, key, str(minter.user.id), ids, fields)  # /기타분배는 원본 글 없음
     await inter.response.send_modal(PostModal("", {}, submit))
-
-
-@tree.command(name="기타분배", description="길드대항전·네오도쿄·웨딩파퀘 등 분배금 글을 기타-분배금 포럼에 올리기", guild=GUILD)
-@app_commands.describe(콘텐츠="어떤 콘텐츠의 분배금인가요?")
-@app_commands.choices(콘텐츠=EXTRA_CHOICES)
-async def cmd_extra(inter: discord.Interaction, 콘텐츠: app_commands.Choice[str]):
-    await inter.response.send_message(
-        f"{콘텐츠.name} 분배금을 받을 사람을 골라 주세요. 고르면 드랍템 입력창이 열려요.",
-        view=ExtraPickView(콘텐츠.value), ephemeral=True)
 
 
 async def on_extra_button(inter):
