@@ -44,8 +44,9 @@ class GroupMembersTest(unittest.TestCase):
         sent = []
         with mock.patch.object(bot, "thread_call", lambda tid, m, p, b=None, **k: sent.append((p, b))):
             self.assertTrue(cool.group_intro(CFG, "9"))
-        ids = [c["custom_id"] for c in sent[0][1]["components"][0]["components"]]
-        self.assertEqual(ids, ["grp:rec", "grp:xd", "tt:tag", "tt:add", "tt:del"])
+        rows = sent[0][1]["components"]
+        self.assertEqual([[c["custom_id"] for c in r["components"]] for r in rows],
+                         [["grp:rec", "grp:xd"], ["tt:tag", "tt:add", "tt:del", "tt:dist"]])
 
 
 class PickViewTest(unittest.TestCase):

@@ -1318,16 +1318,17 @@ def group_members(cfg, tid, limit=24):
 
 
 def group_buttons(cfg):
-    return {"type": 1, "components": [
+    """소그룹 글의 버튼 두 줄: 입장 기록·기타 분배글 / 멤버 도구·분배표 만들기 (한 줄에 5개까지라 나눔)."""
+    return [{"type": 1, "components": [
         {"type": 2, "style": 1, "custom_id": "grp:rec", "label": "이 멤버로 입장 기록", "emoji": {"name": "🗓️"}},
-        {"type": 2, "style": 2, "custom_id": "grp:xd", "label": "이 멤버로 기타 분배글", "emoji": {"name": "💰"}}]
-        + tt_buttons()}
+        {"type": 2, "style": 2, "custom_id": "grp:xd", "label": "이 멤버로 기타 분배글", "emoji": {"name": "💰"}}]},
+        {"type": 1, "components": tt_buttons()}]
 
 
 def group_intro(cfg, tid):
     """새 소그룹 글에 봇이 자동으로 다는 안내+버튼. 반환: 성공 여부."""
     body = {"content": "-# 🧵 이 대화용 버튼이에요.",
-            "components": [group_buttons(cfg)], "allowed_mentions": {"parse": []}}
+            "components": group_buttons(cfg), "allowed_mentions": {"parse": []}}
     try:
         bot.thread_call(tid, "POST", f"/channels/{tid}/messages", body)
         return True
@@ -1352,7 +1353,8 @@ def tt_conf(cfg):
 def tt_buttons():
     return [{"type": 2, "style": 2, "custom_id": "tt:tag", "label": "멤버 전체 태그", "emoji": {"name": "📣"}},
             {"type": 2, "style": 2, "custom_id": "tt:add", "label": "멤버 추가", "emoji": {"name": "➕"}},
-            {"type": 2, "style": 2, "custom_id": "tt:del", "label": "멤버 제외", "emoji": {"name": "➖"}}]
+            {"type": 2, "style": 2, "custom_id": "tt:del", "label": "멤버 제외", "emoji": {"name": "➖"}},
+            {"type": 2, "style": 1, "custom_id": "tt:dist", "label": "분배표 만들기", "emoji": {"name": "🧮"}}]
 
 
 def tt_panel():

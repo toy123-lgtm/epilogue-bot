@@ -139,8 +139,9 @@ class RemoveMembersTest(unittest.TestCase):
 
 class ButtonsTest(unittest.TestCase):
     def test_group_and_party_buttons(self):
-        ids = [c["custom_id"] for c in cool.group_buttons(CFG)["components"]]
-        self.assertEqual(ids, ["grp:rec", "grp:xd", "tt:tag", "tt:add", "tt:del"])
+        rows = cool.group_buttons(CFG)
+        self.assertEqual([[c["custom_id"] for c in r["components"]] for r in rows],
+                         [["grp:rec", "grp:xd"], ["tt:tag", "tt:add", "tt:del", "tt:dist"]])
         with mock.patch.object(cool, "next_at", lambda cfg, p: 0), mock.patch.object(cool, "label", lambda c, k: k), \
                 mock.patch.object(cool, "_who", lambda *a, **k: ""):
             p = {"raid": "zakum", "at": 0, "members": ["1"], "by": "1", "ch": "9", "parent": "55"}
