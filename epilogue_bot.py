@@ -52,7 +52,11 @@ def bot_token():
     return t
 
 
+API_STATS = {"calls": 0, "wait": 0.0}  # 상시 봇이 단계별 소요를 로그에 남길 때 씀 (호출 수·429 대기 초)
+
+
 def api(method, path, body=None, reason=None, wait429=True):
+    API_STATS["calls"] += 1
     headers = {
         "Authorization": "Bot " + bot_token(),
         "User-Agent": "DiscordBot (epilogue-ops, 1.0)",
@@ -76,6 +80,7 @@ def api(method, path, body=None, reason=None, wait429=True):
                 if not wait429:  # 스레드 이름 변경처럼 제한이 길 수 있는 호출은 기다리지 않고 포기
                     raise RuntimeError(f"{method} {path} -> 429 요청 제한")
                 wait = float(json.loads(payload or b"{}").get("retry_after", 1))
+                API_STATS["wait"] += wait + 0.2
                 time.sleep(wait + 0.2)
                 continue
             if e.code == 404:
@@ -132,8 +137,15 @@ def save_state(state):
         json.dump(state, f, ensure_ascii=False, indent=2)
 
 
+VERIFY_SEEN = {}  # 글 ID → 마지막으로 확인한 반응 (이모지, 개수). 상시 봇 메모리에만 둠
+VERIFY_SEEN_AT = [0.0]
+
+
 def verify(cfg):
     """운영진이 가입-인증 글에 단 반응(✅/🎫/⚔️)을 보고 글쓴이에게 역할 지급."""
+    if time.time() - VERIFY_SEEN_AT[0] >= 3600:  # 1시간마다 전체 재확인 (역할을 손으로 바꾼 경우 등 대비)
+        VERIFY_SEEN.clear()
+        VERIFY_SEEN_AT[0] = time.time()
     g = cfg["guild_id"]
     ch = cfg["verify_channel_id"]
     staff = set(cfg["staff_role_ids"])
@@ -174,50 +186,61 @@ def verify(cfg):
     rank = {norm(e): i for i, e in enumerate(order)}
     granted = 0
     events = []
-    for m in msgs:
-        author = m["author"]
-        if author.get("bot"):
-            continue
-        # 운영진이 단 반응을 모두 모은 뒤 우선순위가 가장 높은 하나만 적용.
-        # (예전엔 글의 반응 순서대로 처리해서 🎫·⚔️가 같이 달리면 손님↔용병을 매 실행마다 번갈아 바꿨음)
-        approved = []
-        for r in m.get("reactions", []):
-            name = r["emoji"]["name"]
-            if norm(name) not in rules:
+    try:
+        for m in msgs:
+            author = m["author"]
+            if author.get("bot"):
                 continue
-            emoji = urllib.parse.quote(name)
-            users = api("GET", f"/channels/{ch}/messages/{m['id']}/reactions/{emoji}?limit=100") or []
-            approver = next((u for u in users if is_staff(u)), None)
-            if approver:
-                approved.append((rank.get(norm(name), len(rank)), name, approver))
-        if not approved:
-            continue  # 운영진이 단 반응이 아님
-        target = member(author["id"])
-        if not target:
-            log(f"건너뜀: {author['id']} 서버에 없음")
-            continue
-        have = set(target["roles"])
-        for _, name, approver in sorted(approved, key=lambda x: x[0]):
-            rule = rules[norm(name)]
-            if have & set(rule.get("skip_if_has", [])):
+            # 운영진이 단 반응을 모두 모은 뒤 우선순위가 가장 높은 하나만 적용.
+            # (예전엔 글의 반응 순서대로 처리해서 🎫·⚔️가 같이 달리면 손님↔용병을 매 실행마다 번갈아 바꿨음)
+            sig = tuple(sorted((norm(r["emoji"]["name"]), r.get("count", 0)) for r in m.get("reactions", [])
+                               if norm(r["emoji"]["name"]) in rules))
+            if VERIFY_SEEN.get(m["id"]) == sig:
+                continue  # 지난번 확인 뒤 반응이 그대로인 글은 다시 조회하지 않음 (1시간마다 전체 재확인)
+            VERIFY_SEEN[m["id"]] = sig
+            approved = []
+            for r in m.get("reactions", []):
+                name = r["emoji"]["name"]
+                if norm(name) not in rules:
+                    continue
+                if r.get("me") and r.get("count", 0) <= 1:
+                    continue  # 봇이 미리 단 안내 이모지뿐: 사람 반응이 없으니 조회 불필요
+                emoji = urllib.parse.quote(name)
+                users = api("GET", f"/channels/{ch}/messages/{m['id']}/reactions/{emoji}?limit=100") or []
+                approver = next((u for u in users if is_staff(u)), None)
+                if approver:
+                    approved.append((rank.get(norm(name), len(rank)), name, approver))
+            if not approved:
+                continue  # 운영진이 단 반응이 아님
+            target = member(author["id"])
+            if not target:
+                log(f"건너뜀: {author['id']} 서버에 없음")
                 continue
-            add = rule["add"]
-            remove = [x for x in rule.get("remove", []) if x in have]
-            if add in have and not remove:
-                break  # 이미 맞는 상태
-            if add not in have:
-                log(f"{author['id']}: {name} -> 역할 {add} 지급")
-                if not DRY:
-                    api("PUT", f"/guilds/{g}/members/{author['id']}/roles/{add}",
-                        reason="에필로그 가입 인증 승인")
-                granted += 1
-                events.append(f"{name} <@{author['id']}> ({author['username']}) 역할 지급 <@&{add}> · 승인 <@{approver['id']}>")
-            for rid in remove:
-                log(f"{author['id']}: 역할 {rid} 회수")
-                if not DRY:
-                    api("DELETE", f"/guilds/{g}/members/{author['id']}/roles/{rid}",
-                        reason="에필로그 가입 인증 승인")
-            break  # 한 글에는 한 가지 반응만 처리
+            have = set(target["roles"])
+            for _, name, approver in sorted(approved, key=lambda x: x[0]):
+                rule = rules[norm(name)]
+                if have & set(rule.get("skip_if_has", [])):
+                    continue
+                add = rule["add"]
+                remove = [x for x in rule.get("remove", []) if x in have]
+                if add in have and not remove:
+                    break  # 이미 맞는 상태
+                if add not in have:
+                    log(f"{author['id']}: {name} -> 역할 {add} 지급")
+                    if not DRY:
+                        api("PUT", f"/guilds/{g}/members/{author['id']}/roles/{add}",
+                            reason="에필로그 가입 인증 승인")
+                    granted += 1
+                    events.append(f"{name} <@{author['id']}> ({author['username']}) 역할 지급 <@&{add}> · 승인 <@{approver['id']}>")
+                for rid in remove:
+                    log(f"{author['id']}: 역할 {rid} 회수")
+                    if not DRY:
+                        api("DELETE", f"/guilds/{g}/members/{author['id']}/roles/{rid}",
+                            reason="에필로그 가입 인증 승인")
+                break  # 한 글에는 한 가지 반응만 처리
+    except BaseException:  # 처리 중 실패한 글은 다음 실행 때 다시 확인
+        VERIFY_SEEN.pop(m["id"], None)
+        raise
     log(f"verify 완료: 신규 지급 {granted}건")
     if events:
         notify(cfg, "📋 **가입 인증 처리**\n" + "\n".join(events))
@@ -611,6 +634,9 @@ def dist_tags(cfg, rec, tid, complete, forum_cache):
     return True
 
 
+DIST_SEEN = {}  # 글 ID → 마지막 확인 시각 (상시 봇 메모리). 버튼식 글은 button_recheck_min 간격으로만 조회
+
+
 def distribute(cfg, st=None):
     """분배금 포럼 새 글에 멘션된 사람별 체크리스트를 달고, 글쓴이(또는 운영진)의 반응으로 완료 체크.
     봇이 상시 접속이 아니라 2분마다 실행되므로 버튼 대신 반응(🇦🇧…)을 씀."""
@@ -624,6 +650,7 @@ def distribute(cfg, st=None):
     max_age = float(dc.get("max_age_days", 30)) * 86400000
     recheck = float(dc.get("recheck_hours", 24)) * 3600000
     keep_done = float(dc.get("keep_done_days", 3)) * 86400000
+    btn_gap = float(dc.get("button_recheck_min", 10)) * 60
 
     st = st if st is not None else load_state()
     d = st.setdefault("dist", {})
@@ -689,6 +716,10 @@ def distribute(cfg, st=None):
             changed = True
             continue
 
+        if rec.get("btn") and not (rec.get("new") or rec.get("none")) and not rec.get("err_warned") \
+                and time.time() - DIST_SEEN.get(tid, 0) < btn_gap:
+            continue  # 버튼식 체크리스트는 누를 때 바로 반영되므로 원글 수정·삭제 확인만 가끔
+        DIST_SEEN[tid] = time.time()
         try:
             starter = api("GET", f"/channels/{tid}/messages/{tid}")
             if not starter or (starter["author"].get("bot") and not rec.get("owner")):
@@ -1657,10 +1688,17 @@ def main():
     run_task(cfg, sys.argv[1])
 
 
-def run_task(cfg, task):
-    """작업 하나 실행 (GitHub Actions 1회 실행과 상시 봇의 주기 실행이 함께 씀)."""
+AUTO_PARTS = ["verify", "audit", "distribute", "autoclose", "archive", "rest"]
+
+
+def run_task(cfg, task, parts=None):
+    """작업 하나 실행 (GitHub Actions 1회 실행과 상시 봇의 주기 실행이 함께 씀).
+    parts: auto의 일부 단계만 (AUTO_PARTS 중). 상시 봇이 단계 사이에 버튼 작업을 끼워 넣으려고 나눠 부름."""
     from datetime import datetime, timezone
     errors = []
+
+    def want(name):
+        return task == name or (task == "auto" and (parts is None or name in parts))
 
     def run(name, fn):
         try:
@@ -1702,16 +1740,20 @@ def run_task(cfg, task):
     if task == "backfill":
         backfill(cfg)
         return
-    if task in ("verify", "auto"):
+    if want("verify"):
         run("verify", verify)
-    if task in ("audit", "auto"):
+    if want("audit"):
         run("audit", audit)
-    if task in ("distribute", "auto"):
+    if want("distribute"):
         run("distribute", distribute)
-    if task in ("autoclose", "auto"):  # 직접 실행하면 6시간 대기 없이 바로 확인
+    if want("autoclose"):  # 직접 실행하면 6시간 대기 없이 바로 확인
         run("autoclose", lambda c: autoclose(c, force=task == "autoclose"))
-    if task in ("archive", "auto"):
+    if want("archive"):
         run("archive", archive_done)
+    if task == "auto" and parts is not None and "rest" not in parts:
+        if errors:
+            raise errors[0]
+        return
     now = datetime.now(timezone.utc)
     today = now.strftime("%Y-%m-%d")
     st = load_state()
