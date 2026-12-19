@@ -79,6 +79,7 @@ CONFESS_WORKER = ThreadPoolExecutor(max_workers=2)
 intents = discord.Intents.none()
 intents.guilds = True            # 포럼 새 글(thread_create)
 intents.guild_reactions = True   # 가입-인증 반응
+intents.guild_messages = True    # 가입-인증 새 글 알림용 (글 내용은 안 읽음 → 개발자 포털 설정 불필요)
 intents.voice_states = True      # 음성채널 접속자 후보 (비특권 인텐트, 개발자 포털 설정 불필요)
 client = discord.Client(intents=intents)
 tree = app_commands.CommandTree(client)
@@ -886,10 +887,22 @@ async def on_raw_thread_delete(ev: discord.RawThreadDeleteEvent):
 
 
 @client.event
+async def on_message(msg: discord.Message):
+    """가입-인증 채널에 새 글이 오면 바로 안내 이모지(✅🎫⚔️)를 달러 verify 실행."""
+    if str(msg.channel.id) == CFG["verify_channel_id"] and not msg.author.bot:
+        pending.add("verify")
+        wake.set()
+
+
+@client.event
 async def on_raw_reaction_add(ev: discord.RawReactionActionEvent):
     if str(ev.channel_id) == CFG["verify_channel_id"] and ev.user_id != client.user.id:
         pending.add("verify")
         wake.set()
+
+
+VERIFY_SWEEP_SEC = 3600
+verify_swept = 0.0
 
 
 async def scheduler():
@@ -903,10 +916,17 @@ async def scheduler():
             pass
         wake.clear()
         if time.time() - last >= INTERVAL:
-            pending.clear()
             last = time.time()
-            # auto를 단계별로 나눠 넣음: 단계 사이사이 버튼 작업이 끼어들 수 있게
-            jobs = [("auto", [p]) for p in bot.AUTO_PARTS]
+            # auto를 단계별로 나눠 넣음: 단계 사이사이 버튼 작업이 끼어들 수 있게.
+            # 가입 인증(verify)은 새 글·반응이 생겼을 때만 하고, 놓친 게 없게 1시간에 한 번 전체 확인
+            global verify_swept
+            sweep = time.time() - verify_swept >= VERIFY_SWEEP_SEC
+            if sweep:
+                verify_swept = time.time()
+                pending.add("verify")
+            jobs = [("auto", [p]) for p in bot.AUTO_PARTS if p != "verify"]
+            jobs += [(t, None) for t in sorted(pending)]
+            pending.clear()
         else:
             jobs = [(t, None) for t in sorted(pending)]
             pending.clear()
