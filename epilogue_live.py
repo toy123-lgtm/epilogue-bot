@@ -35,6 +35,7 @@ import epilogue_bot as bot
 import epilogue_confess as confess
 import epilogue_cool as cool
 import epilogue_dist_ui as dist_ui
+import epilogue_usage as usage
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 CFG_PATH = sys.argv[1] if len(sys.argv) > 1 else "epilogue_config.json"
@@ -194,16 +195,35 @@ async def send_month(inter):
         await inter.followup.send(f"달력을 못 만들었어요: {str(e)[:150]}", ephemeral=True)
 
 
-@tree.command(name="통계", description="(운영진) 레이드 입장 기록 기능 사용 현황 (나에게만 보여요)", guild=GUILD)
-@app_commands.default_permissions(manage_guild=True)
+OWNER_ONLY = "이 명령은 토이만 쓸 수 있어요."
+
+
+def owner_run(fn):
+    """로그·통계 성격 명령: 명령 목록에서는 관리자에게만 보이게 하고(default_permissions), 실행은 owner_user_ids만 허용."""
+    async def run(inter, *a):
+        if not usage.is_owner(CFG, inter.user.id):
+            return await safe_send(inter, OWNER_ONLY)
+        return await fn(inter, *a)
+    return run
+
+
+@tree.command(name="통계", description="(토이 전용) 레이드 입장 기록 기능 사용 현황 (나에게만 보여요)", guild=GUILD)
+@app_commands.default_permissions(administrator=True)
 async def cmd_stats(inter: discord.Interaction):
-    await reply(inter, cool.stats_text, CFG)
+    async def go(i):
+        await reply(i, cool.stats_text, CFG)
+    await owner_run(go)(inter)
 
 
-@tree.command(name="사용기록", description="(운영진) 누가 입장 기록·알림·일정 조회를 썼는지 최근 14일 (나에게만 보여요)", guild=GUILD)
-@app_commands.default_permissions(manage_guild=True)
-async def cmd_usage(inter: discord.Interaction):
-    await reply(inter, cool.usage_text, CFG)
+@tree.command(name="사용기록", description="(토이 전용) 명령어·버튼 사용 기록: 누가 뭘 썼고 뭐가 안 쓰이는지 (나에게만 보여요)", guild=GUILD)
+@app_commands.default_permissions(administrator=True)
+@app_commands.describe(보기="요약(기본) / 사람별 / 분배표(누가 누구 몫 버튼을 눌렀는지)", 일수="최근 며칠 (기본 14)")
+@app_commands.choices(보기=[app_commands.Choice(name=n, value=n) for n in ("요약", "사람별", "분배표")])
+async def cmd_usage(inter: discord.Interaction, 보기: app_commands.Choice[str] | None = None,
+                    일수: app_commands.Range[int, 1, 60] = 14):
+    async def go(i):
+        await reply(i, usage.report, CFG, 보기.value if 보기 else "요약", 일수)
+    await owner_run(go)(inter)
 
 
 @tree.command(name="입장버튼", description="(운영진) 이 채널에 레이드 입장 기록 버튼판 올리기", guild=GUILD)
@@ -782,8 +802,26 @@ async def on_confess_button(inter, cid):
             await safe_send(inter, f"처리 중 오류가 났어요: {str(e)[:150]}")
 
 
+def log_usage(inter):
+    """모든 슬래시 명령·버튼 클릭을 사용 기록에 남김 (뒤에서 처리, 실패해도 무시). 분배표 지급 버튼은 dist_click에서 누구 몫인지까지 남김."""
+    try:
+        if inter.type == discord.InteractionType.application_command:
+            key = "cmd:" + str((inter.data or {}).get("name", ""))
+        elif inter.type == discord.InteractionType.component:
+            key = usage.key_of((inter.data or {}).get("custom_id", ""))
+            if key == "dist":
+                return
+        else:
+            return
+        lag = max(0, int((discord.utils.utcnow() - inter.created_at).total_seconds() * 1000))  # 누른 뒤 봇이 받기까지(ms)
+        asyncio.get_running_loop().run_in_executor(CONFESS_WORKER, lambda: usage.add(key, str(inter.user.id), lag=lag))
+    except Exception:
+        logging.exception("사용 기록 실패")
+
+
 @client.event
 async def on_interaction(inter: discord.Interaction):
+    log_usage(inter)
     if inter.type != discord.InteractionType.component:
         return
     cid = (inter.data or {}).get("custom_id", "")
