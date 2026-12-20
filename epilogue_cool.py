@@ -899,6 +899,34 @@ def draw(cfg, pid, uid, roles, item, count_text, now=None, rng=None):
     return f"추첨했어요. 결과는 <#{p['ch']}>에 모두 보이게 올렸어요."
 
 
+DRAW_NEXT = [{"type": 1, "components": [
+    {"type": 2, "style": 2, "custom_id": "dr:next", "label": "아이템 추첨하기", "emoji": {"name": "🎲"}}]}]
+
+
+def move_draw_button(ch, mid):
+    """추첨 채널에서 [🎲 아이템 추첨하기] 버튼은 항상 마지막 추첨 글에만: 새 결과에 달고, 앞 글에서는 뗌.
+    앞 글에서 못 뗐으면(일시 오류) 그 글 번호를 남겨 두고 다음 추첨 때 다시 뗌. 채널은 최근 50곳까지만 기억."""
+    if not mid:
+        return
+    st = bot.load_state()
+    last = st.setdefault("group", {}).setdefault("draw_last", {})
+    stale = last.pop(str(ch), None)  # 뗄 글들: 문자열 하나 또는 목록
+    stale = [stale] if isinstance(stale, str) else list(stale or [])
+    left = []
+    for old in stale:
+        if old == str(mid):
+            continue
+        try:
+            bot.thread_call(str(ch), "PATCH", f"/channels/{ch}/messages/{old}", {"components": []})  # 404면 이미 없음
+        except RuntimeError as e:
+            bot.log(f"이전 추첨 버튼 떼기 실패 ({str(e)[:80]})")
+            left.append(old)
+    last[str(ch)] = [str(mid)] + left[:3] if left else str(mid)
+    for k in list(last)[:-50]:
+        last.pop(k)
+    bot.save_state(st)
+
+
 def draw_free(cfg, ch, uid, members, item, count_text, now=None, rng=None):
     """/추첨: 입장 기록 없이 대상을 직접 골라 추첨(길드대항전·혼테일 등). 결과는 명령을 쓴 채널에 게시."""
     now = now or now_ms()
@@ -908,8 +936,10 @@ def draw_free(cfg, ch, uid, members, item, count_text, now=None, rng=None):
         return err
     winners = pick(pool, n, rng)
     if not bot.DRY:
-        bot.thread_call(str(ch), "POST", f"/channels/{ch}/messages",
-                        {"content": draw_text(item, pool, winners, uid, now), "allowed_mentions": {"parse": []}})
+        msg = bot.thread_call(str(ch), "POST", f"/channels/{ch}/messages",
+                              {"content": draw_text(item, pool, winners, uid, now), "allowed_mentions": {"parse": []},
+                               "components": DRAW_NEXT})
+        move_draw_button(ch, (msg or {}).get("id"))
     bot.log("아이템 추첨(/추첨)")
     return "추첨했어요. 결과는 이 채널에 모두 보이게 올렸어요."
 
