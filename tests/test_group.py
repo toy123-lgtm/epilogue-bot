@@ -268,3 +268,18 @@ class PanelPinTest(unittest.TestCase):
             return {"id": "m1"}
         with mock.patch.object(bot, "thread_call", fake):
             self.assertTrue(cool.tt_post_panel({}, "t1"))
+
+
+class NoForumTest(unittest.TestCase):
+    """소그룹 포럼을 지운 뒤(group.forum_channel_ids 비어 있음)에도 오류 없이 도는지."""
+    def test_empty_forum_list(self):
+        import json
+        cfg = json.load(open(os.path.join(os.path.dirname(__file__), "..", "epilogue_config.json")))
+        self.assertEqual(cfg["group"]["forum_channel_ids"], [])
+        self.assertEqual(cool.group_forums(cfg), set())
+        self.assertEqual(cool.group_forums({}), set())
+        self.assertEqual(cool.group_forums({"group": {}}), set())
+        ids = [c["custom_id"] for r in cool.group_buttons(cfg) for c in r["components"]]
+        self.assertIn("grp:pv", ids)
+        with FakeDiscord():  # 포럼 글이 없어도 비공개 대화는 만들어짐
+            self.assertIn("만들었어요", cool.pick_private(cfg, "4", ["5"], me="999"))
