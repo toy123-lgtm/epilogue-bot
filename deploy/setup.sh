@@ -12,7 +12,7 @@ sudo chown ubuntu:ubuntu /var/lib/epilogue-bot
 [ -f /var/lib/epilogue-bot/state.json ] || echo '{}' > /var/lib/epilogue-bot/state.json
 if [ ! -f /etc/epilogue-bot.env ]; then
   sudo install -m 600 -o root -g root /dev/null /etc/epilogue-bot.env
-  printf 'DRY_RUN=false\nEPILOGUE_STATE=/var/lib/epilogue-bot/state.json\nDISCORD_TOKEN=\nALERT_WEBHOOK=\nSHEET_WEBHOOK=\n' \
+  printf 'DRY_RUN=false\nEPILOGUE_STATE=/var/lib/epilogue-bot/state.json\nDISCORD_TOKEN=\nALERT_WEBHOOK=\nSHEET_WEBHOOK=\nBACKUP_WEBHOOK=\n' \
     | sudo tee /etc/epilogue-bot.env >/dev/null
   echo "→ sudo nano /etc/epilogue-bot.env 로 토큰·웹훅을 넣어 주세요"
 fi

@@ -14,6 +14,8 @@ sleep 20
 echo "---- 점검 ----"
 echo "서비스: $(systemctl is-active epilogue-bot) (켜진 시각 $(systemctl show -p ActiveEnterTimestamp --value epilogue-bot))"
 echo "감시 타이머: $(systemctl is-active epilogue-watchdog.timer)"
+bk() { [ -f "/var/lib/epilogue-bot/$1" ] && date -d @"$(cat "/var/lib/epilogue-bot/$1")" '+%F %H:%M' || echo "$2"; }
+echo "백업: 타이머 $(systemctl is-active epilogue-backup.timer), 마지막 서버 안 백업 $(bk backup_last_ok 아직없음), 서버 밖 사본 $(sudo grep -qE '^BACKUP_WEBHOOK=.+' /etc/epilogue-bot.env && echo "켜짐(마지막 $(bk backup_offsite_ok 아직없음))" || echo '꺼짐 ← BACKUP_WEBHOOK 필요')"
 echo "재시작 횟수: $(systemctl show -p NRestarts --value epilogue-bot)"
 echo "메모리 여유: $(free -m | awk '/Mem/{print $7}')MB, 디스크 여유: $(df -h / | awk 'NR==2{print $4}')"
 echo "최근 오류(24시간): $(journalctl -u epilogue-bot --since '24 hours ago' --no-pager | grep -ciE 'error|traceback|실패')건"
