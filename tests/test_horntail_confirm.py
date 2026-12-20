@@ -104,5 +104,5 @@ class RefreshPanelsTest(unittest.TestCase):
             self.assertEqual(cool.tt_refresh_panels(cfg, "999"), 1)
         patch = [b for m, p, b in calls if m == "PATCH"][0]
         self.assertEqual([c["custom_id"] for c in patch["components"][0]["components"]],
-                         ["tt:tag", "tt:add", "tt:del", "tt:dist"])
+                         ["tt:tag", "tt:add", "tt:del", "tt:dist", "tt:rec"])
         self.assertNotIn(("GET", "/channels/U/pins", None), calls)

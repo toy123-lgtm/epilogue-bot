@@ -165,6 +165,37 @@ class GroupPrivateTest(unittest.TestCase):
         self.assertFalse([b for pa, b in f.of("POST", "/messages") if b.get("allowed_mentions", {}).get("users")])
 
 
+class PickPrivateTest(unittest.TestCase):
+    CFG = dict(CFG, thread_tools={"panel_parent_ids": ["300"]})
+
+    def test_creates_with_picked_members(self):
+        with FakeDiscord() as f:
+            note = cool.pick_private(self.CFG, "4", ["5", "6", "4", "999"], me="999", name="자쿰 · 토이")
+            th = f.of("POST", "/channels/300/threads")
+            self.assertEqual(len(th), 1)
+            self.assertEqual(th[0][1]["name"], "🔒 자쿰 · 토이")
+            self.assertIn("<#x1>", note)
+            posts = [b for pa, b in f.of("POST", "/channels/x1/messages")]
+            ids = [c["custom_id"] for r in posts[0]["components"] for c in r["components"]]
+            self.assertIn("tt:rec", ids)  # 비공개 대화엔 입장 기록 버튼
+            self.assertEqual(f.of("PATCH", "/messages/")[0][1]["allowed_mentions"]["users"], ["4", "5", "6"])
+            self.assertEqual(posts[-1]["allowed_mentions"]["users"], ["5", "6"])  # 누른 사람·봇 제외, 멘션 1번
+            self.assertNotIn("private", f.state.get("group", {}))  # 소그룹 글 연결 기록은 안 남김
+
+    def test_needs_someone_else(self):
+        with FakeDiscord() as f:
+            self.assertIn("한 명 이상", cool.pick_private(self.CFG, "4", ["4"], me="999"))
+            self.assertEqual(f.of("POST", "/threads"), [])
+
+    def test_no_channel(self):
+        self.assertIn("설정", cool.pick_private(dict(CFG, group={}), "4", ["5"]))
+
+    def test_forum_buttons_have_no_duplicate_rec(self):
+        ids = [c["custom_id"] for r in cool.group_buttons(self.CFG) for c in r["components"]]
+        self.assertEqual(ids.count("grp:rec"), 1)
+        self.assertNotIn("tt:rec", ids)
+
+
 class PickViewTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -189,7 +220,10 @@ class PickViewTest(unittest.TestCase):
     def test_fixed_raid_and_extra(self):
         t = self.live.new_pick("1", [], "rec", "zakum")
         rows = self.comps(t)
-        self.assertEqual([c["custom_id"] for r in rows[1:] for c in r["components"]], [f"gp:go:{t}:zakum"])
+        self.assertEqual([c["custom_id"] for r in rows[1:] for c in r["components"]], [f"gp:go:{t}:zakum", f"gp:pv:{t}"])
+        t = self.live.new_pick("1", ["2"], "pv", "zakum")
+        rows = self.comps(t)
+        self.assertEqual([c["custom_id"] for r in rows[1:] for c in r["components"]], [f"gp:pv:{t}"])
         t = self.live.new_pick("1", ["2"], "xd")
         rows = self.comps(t)
         self.assertTrue(all(c["custom_id"].startswith(f"gp:xd:{t}:") for r in rows[1:] for c in r["components"]))
