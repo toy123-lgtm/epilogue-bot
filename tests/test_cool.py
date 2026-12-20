@@ -52,6 +52,9 @@ class RaidTest(unittest.TestCase):
             p = mock.patch.object(bot, name, val)
             p.start()
             self.addCleanup(p.stop)
+        p = mock.patch.object(cool, "ADD_WAIT", 0)
+        p.start()
+        self.addCleanup(p.stop)
         # 길드 전체(all) 레이드 동작 시험용으로 혼테일을 보이게 둠 (실제 기본값은 숨김)
         self.cfg = {"guild_id": "1", "staff_role_ids": ["staff"],
                     "cooldown": {"raids": [dict(r, hidden=False) for r in cool.DEFAULT_RAIDS],
@@ -359,8 +362,15 @@ class PartyThreadTest(unittest.TestCase):
         self.assertEqual(body["type"], 12)  # 비공개 스레드
         self.assertFalse(body["invitable"])
         self.assertNotIn("<@", body["name"])  # 스레드 이름에 이름 없음
-        added = sorted(path.rsplit("/", 1)[1] for m, path, b in self.calls if "/thread-members/" in path)
-        self.assertEqual(added, ["5", "6", "7"])
+        # 사람은 카드를 올린 뒤 '메시지 수정 멘션'으로 조용히 넣음 (사람마다 시스템 메시지·알림이 안 생김)
+        seq = [(m, pa) for m, pa, b in self.calls]
+        card_at = seq.index(("POST", "/channels/m1/messages"))
+        edits = [(i, b) for i, (m, pa, b) in enumerate(self.calls) if m == "PATCH" and "/messages/" in pa]
+        self.assertTrue(edits and edits[0][0] > card_at)
+        self.assertEqual(edits[0][1]["content"], "<@5> <@6> <@7>")
+        holder = self.calls[card_at + 1][2]
+        self.assertEqual(holder["flags"], cool.SILENT)
+        self.assertFalse([pa for m, pa, b in self.calls if "/thread-members/" in pa and m == "PUT"])
         p = self.parties()["p1"]
         self.assertEqual((p["ch"], p["parent"]), ("m1", "CH"))
         self.assertIn(("POST", "/channels/m1/messages"), [(m, pa) for m, pa, b in self.calls])

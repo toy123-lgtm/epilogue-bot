@@ -47,6 +47,122 @@ class GroupMembersTest(unittest.TestCase):
         rows = sent[0][1]["components"]
         self.assertEqual([[c["custom_id"] for c in r["components"]] for r in rows],
                          [["grp:rec", "grp:xd"], ["tt:tag", "tt:add", "tt:del", "tt:dist"]])
+        self.assertEqual(sent[0][1]["flags"], cool.SILENT)  # 안내 버튼은 알림 없이
+        # 비공개 대화 채널이 있으면 [🔒 이 멤버로 비공개 대화]
+        cfg = dict(CFG, thread_tools={"panel_parent_ids": ["300"]})
+        self.assertEqual(cool.private_channel(cfg), "300")
+        self.assertEqual([c["custom_id"] for c in cool.group_buttons(cfg)[0]["components"]],
+                         ["grp:rec", "grp:xd", "grp:pv"])
+        off = dict(cfg, group=dict(CFG["group"], private_channel_id=""))
+        self.assertIsNone(cool.private_channel(off))
+
+
+class FakeDiscord:
+    """quiet_add·group_private용 가짜 디스코드. edit_adds=False면 '수정 멘션'으로 아무도 안 들어감."""
+
+    def __init__(self, inside=(), edit_adds=True, fail_patch=False):
+        self.inside, self.edit_adds, self.fail_patch = set(inside), edit_adds, fail_patch
+        self.calls, self.state, self.n = [], {}, 0
+
+    def api(self, method, path, body=None, **kw):
+        self.calls.append((method, path, body))
+        if method == "GET" and path.endswith("/thread-members"):
+            return [{"user_id": x} for x in sorted(self.inside)]
+        if method == "GET" and path == "/channels/9/messages/9":
+            return {"author": u(1), "mentions": [u(2), u(3)]}
+        if method == "GET" and "/messages" in path:
+            return [{"author": u(4)}]
+        if method == "GET" and path == "/channels/9":
+            return {"name": "토요일 자쿰"}
+        if method == "GET":
+            return {"id": path.rsplit("/", 1)[1]}
+        if method == "PATCH" and "/messages/" in path:
+            if self.fail_patch:
+                raise RuntimeError("PATCH -> 403")
+            if self.edit_adds:
+                self.inside |= set(body["allowed_mentions"]["users"])
+            return {}
+        if method == "PUT" and "/thread-members/" in path:
+            self.inside.add(path.rsplit("/", 1)[1])
+            return None
+        self.n += 1
+        return {"id": f"x{self.n}"}
+
+    def __enter__(self):
+        st = self.state
+        self.ps = [mock.patch.object(bot, "api", self.api), mock.patch.object(bot, "log", lambda *a: None),
+                   mock.patch.object(bot, "DRY", False), mock.patch.object(cool, "ADD_WAIT", 0),
+                   mock.patch.object(bot, "load_state", lambda: st), mock.patch.object(bot, "save_state", lambda s: None)]
+        for p in self.ps:
+            p.start()
+        return self
+
+    def __exit__(self, *a):
+        for p in self.ps:
+            p.stop()
+
+    def of(self, method, frag=""):
+        return [(pa, b) for m, pa, b in self.calls if m == method and frag in pa]
+
+
+class QuietAddTest(unittest.TestCase):
+    def test_edit_mention_no_put(self):
+        with FakeDiscord() as f:
+            ok, bad = cool.quiet_add("T", ["1", "2", "2"])
+        self.assertEqual((ok, bad), (["1", "2"], []))
+        self.assertEqual(f.of("POST")[0][1]["flags"], cool.SILENT)
+        self.assertEqual(f.of("PATCH", "/messages/")[0][1]["content"], "<@1> <@2>")
+        self.assertEqual(f.of("PUT"), [])
+        self.assertTrue(f.of("DELETE", "/messages/"))  # 넣기용 메시지는 지움
+
+    def test_falls_back_to_put_for_missing(self):
+        with FakeDiscord(edit_adds=False) as f:
+            ok, _ = cool.quiet_add("T", ["1", "2"])
+        self.assertEqual(ok, ["1", "2"])
+        self.assertEqual(len(f.of("PUT", "/thread-members/")), 2)
+
+    def test_patch_failure_puts_everyone(self):
+        with FakeDiscord(fail_patch=True) as f:
+            ok, _ = cool.quiet_add("T", ["1", "2"])
+        self.assertEqual(ok, ["1", "2"])
+        self.assertEqual(len(f.of("PUT", "/thread-members/")), 2)
+
+
+class GroupPrivateTest(unittest.TestCase):
+    CFG = dict(CFG, thread_tools={"panel_parent_ids": ["300"]})
+
+    def test_creates_thread_invites_quietly_and_pings_once(self):
+        with FakeDiscord() as f:
+            note = cool.group_private(self.CFG, "9", "4", me="999")
+            th = f.of("POST", "/channels/300/threads")
+            self.assertEqual(th[0][1]["type"], 12)
+            self.assertEqual(th[0][1]["name"], "🔒 토요일 자쿰")
+            tid = "x1"
+            self.assertIn(f"<#{tid}>", note)
+            self.assertEqual(f.state["group"]["private"], {"9": tid})
+            posts = [b for pa, b in f.of("POST", f"/channels/{tid}/messages")]
+            self.assertEqual(posts[0]["flags"], cool.SILENT)  # 버튼(아무도 없을 때)
+            self.assertIn("<#9>", posts[0]["content"])
+            added = f.of("PATCH", "/messages/")[0][1]["allowed_mentions"]["users"]
+            self.assertEqual(added, ["4", "2", "3", "1"])  # 누른 사람 + 첫 글 태그 + 글쓴이 + 댓글러
+            ping = posts[-1]
+            self.assertEqual(ping["allowed_mentions"], {"parse": [], "users": ["2", "3", "1"]})  # 누른 사람은 안 부름
+            self.assertNotIn("flags", ping)
+            self.assertEqual(len([b for b in posts if "users" in b.get("allowed_mentions", {})]), 1)  # 멘션 메시지 1개
+            self.assertEqual(f.of("PUT", "/thread-members/"), [])
+            # 같은 글에서 다시 누르면 새로 안 만들고, 새 사람이 없으면 그대로
+            f.calls.clear()
+            self.assertIn("이미 열려", cool.group_private(self.CFG, "9", "4", me="999"))
+            self.assertEqual(f.of("POST", "/threads"), [])
+
+    def test_no_channel(self):
+        self.assertIn("설정", cool.group_private(CFG, "9", "4"))
+
+    def test_ping_off(self):
+        cfg = dict(self.CFG, group=dict(CFG["group"], private_ping=False))
+        with FakeDiscord() as f:
+            cool.group_private(cfg, "9", "4", me="999")
+        self.assertFalse([b for pa, b in f.of("POST", "/messages") if b.get("allowed_mentions", {}).get("users")])
 
 
 class PickViewTest(unittest.TestCase):
@@ -104,9 +220,12 @@ class PanelPinTest(unittest.TestCase):
         def fake(tid, method, path, body=None, **kw):
             calls.append((method, path))
             return {"id": "m1"} if method == "POST" else None
-        with mock.patch.object(bot, "thread_call", fake):
+        notice = [{"id": "s1", "type": 6, "message_reference": {"message_id": "m1"}}, {"id": "m1", "type": 0}]
+        with mock.patch.object(bot, "thread_call", fake), mock.patch.object(bot, "api", lambda *a, **k: notice):
             self.assertTrue(cool.tt_post_panel({}, "t1"))
-        self.assertEqual(calls, [("POST", "/channels/t1/messages"), ("PUT", "/channels/t1/pins/m1")])
+        # 버튼 올리고 고정한 뒤 '고정했어요' 시스템 메시지는 지움
+        self.assertEqual(calls, [("POST", "/channels/t1/messages"), ("PUT", "/channels/t1/pins/m1"),
+                                 ("DELETE", "/channels/t1/messages/s1")])
 
     def test_pin_failure_keeps_panel(self):
         def fake(tid, method, path, body=None, **kw):

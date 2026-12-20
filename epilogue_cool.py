@@ -422,6 +422,8 @@ def record(cfg, key, by, members, ch, at_text=None, now=None, src=None):
                 p["ch"], p["parent"] = tid, ch
         msg = bot.api("POST", f"/channels/{p['ch']}/messages", card(cfg, pid, p))
         p["msg"] = msg["id"]
+        if p.get("parent"):  # 카드를 먼저 올리고 사람을 넣어야 카드 알림이 안 감
+            quiet_add(p["ch"], members)
     bot.save_state(st)
     refresh_board(cfg, now=now)
     bot.log(f"레이드 기록: {key}")
@@ -474,6 +476,7 @@ def migrate_private(cfg):
         old_ch, old_msg = p["ch"], p["msg"]
         msg = bot.api("POST", f"/channels/{tid}/messages", card(cfg, pid, dict(p, ch=tid, parent=old_ch)))
         p["ch"], p["parent"], p["msg"] = tid, old_ch, msg["id"]
+        quiet_add(tid, p["members"])
         bot.save_state(st)
         try:
             bot.api("DELETE", f"/channels/{old_ch}/messages/{old_msg}")
@@ -485,7 +488,8 @@ def migrate_private(cfg):
 
 
 def party_thread(cfg, key, at, members, ch):
-    """파티원만 보이는 비공개 스레드를 만들고 파티원을 넣음. 실패하면(권한 없음 등) None → 채널에 공개 카드.
+    """파티원만 보이는 비공개 스레드를 만듦. 실패하면(권한 없음 등) None → 채널에 공개 카드.
+    사람은 여기서 넣지 않음: 카드를 먼저 올린 뒤 quiet_add로 넣어야 알림이 안 감.
     3일 동안 조용하면 자동 보관(목록에서 숨음). 알림·카드 수정 때는 보관을 풀고 씀."""
     try:
         th = bot.api("POST", f"/channels/{ch}/threads", {
@@ -494,13 +498,78 @@ def party_thread(cfg, key, at, members, ch):
     except RuntimeError as e:
         bot.log(f"파티 스레드 만들기 실패 → 공개 카드 ({str(e)[:100]})")
         return None
-    tid = th["id"]
-    for u in members:
+    return th["id"]
+
+
+# ---------- 알림 없이 스레드에 사람 넣기 ----------
+# thread-members PUT은 사람마다 'OO님이 OO님을 추가했어요' 시스템 메시지를 남겨, 넣는 사람 수만큼 알림이 감
+# (먼저 들어온 사람은 뒤에 들어온 사람 수만큼 또 받음). 대신 봇 메시지를 멘션으로 '수정'하면
+# 디스코드가 멘션된 사람을 스레드에 넣는데, 수정은 알림을 보내지 않고 시스템 메시지도 없음.
+# 수정으로 안 들어간 사람만 예전 방식(PUT)으로 넣음.
+
+SILENT = 4096  # 메시지 flags: SUPPRESS_NOTIFICATIONS (@silent, 푸시·배지 알림 없음)
+ADD_CHUNK = 40  # 메시지 하나에 넣을 멘션 수 (2000자 안쪽)
+
+
+ADD_WAIT = 1.5  # 수정으로 넣은 뒤 멤버 목록을 확인하기 전 대기(초)
+
+
+def quiet_add(tid, ids):
+    """ids를 스레드 tid에 알림 없이 넣음. 반환: (넣은 ID, 못 넣은 ID)."""
+    ids = [str(u) for u in dict.fromkeys(str(i) for i in ids) if u]
+    if not ids or bot.DRY:
+        return ids, []
+    edited = False
+    try:
+        msg = bot.thread_call(tid, "POST", f"/channels/{tid}/messages", {
+            "content": "-# 멤버를 넣는 중…", "flags": SILENT, "allowed_mentions": {"parse": []}})
+        mid = msg["id"]
+        for i in range(0, len(ids), ADD_CHUNK):
+            chunk = ids[i:i + ADD_CHUNK]
+            bot.thread_call(tid, "PATCH", f"/channels/{tid}/messages/{mid}", {
+                "content": " ".join(f"<@{u}>" for u in chunk), "allowed_mentions": {"parse": [], "users": chunk}})
+            edited = True
         try:
-            bot.api("PUT", f"/channels/{tid}/thread-members/{u}")
+            bot.thread_call(tid, "DELETE", f"/channels/{tid}/messages/{mid}")
         except RuntimeError as e:
-            bot.log(f"파티 스레드 멤버 추가 실패 ({str(e)[:80]})")
-    return tid
+            bot.log(f"멤버 넣기용 메시지 삭제 실패 ({str(e)[:80]})")
+    except (RuntimeError, KeyError, TypeError) as e:
+        bot.log(f"조용히 넣기 실패 → 하나씩 추가 ({str(e)[:80]})")
+    inside = None
+    if edited:
+        time.sleep(ADD_WAIT)  # 수정 반영 대기
+        try:
+            rows = bot.api("GET", f"/channels/{tid}/thread-members")
+            if isinstance(rows, list):
+                inside = {str(m.get("user_id") or m.get("id")) for m in rows}
+        except RuntimeError as e:
+            bot.log(f"스레드 멤버 확인 실패 → 수정으로 들어갔다고 봄 ({str(e)[:80]})")
+        if inside is None:
+            return ids, []
+    ok, bad = [], []
+    for u in ids:
+        if inside is not None and u in inside:
+            ok.append(u)
+            continue
+        try:  # 남은 사람만 예전 방식 (이 사람마다 시스템 메시지 1개)
+            bot.thread_call(tid, "PUT", f"/channels/{tid}/thread-members/{u}")
+            ok.append(u)
+        except RuntimeError as e:
+            bot.log(f"스레드 멤버 추가 실패 ({str(e)[:80]})")
+            bad.append(u)
+    if inside is not None and len(ok) > len([u for u in ids if u in inside]):
+        bot.log(f"수정으로 안 들어가 직접 추가: {len(ok) - len([u for u in ids if u in inside])}명")
+    return ok, bad
+
+
+def drop_pin_notice(tid, mid):
+    """고정하면 생기는 '메시지를 고정했어요' 시스템 메시지(type 6)를 지움. 실패해도 그만."""
+    try:
+        for m in bot.api("GET", f"/channels/{tid}/messages?limit=5") or []:
+            if m.get("type") == 6 and str((m.get("message_reference") or {}).get("message_id")) == str(mid):
+                bot.thread_call(tid, "DELETE", f"/channels/{tid}/messages/{m['id']}")
+    except RuntimeError as e:
+        bot.log(f"고정 안내 메시지 삭제 실패 ({str(e)[:80]})")
 
 
 def clash(cfg, parties, key, members, at):
@@ -1319,15 +1388,18 @@ def group_members(cfg, tid, limit=24):
 
 def group_buttons(cfg):
     """소그룹 글의 버튼 두 줄: 입장 기록·기타 분배글 / 멤버 도구·분배표 만들기 (한 줄에 5개까지라 나눔)."""
-    return [{"type": 1, "components": [
+    first = [
         {"type": 2, "style": 1, "custom_id": "grp:rec", "label": "이 멤버로 입장 기록", "emoji": {"name": "🗓️"}},
-        {"type": 2, "style": 2, "custom_id": "grp:xd", "label": "이 멤버로 기타 분배글", "emoji": {"name": "💰"}}]},
-        {"type": 1, "components": tt_buttons()}]
+        {"type": 2, "style": 2, "custom_id": "grp:xd", "label": "이 멤버로 기타 분배글", "emoji": {"name": "💰"}}]
+    if private_channel(cfg):
+        first.append({"type": 2, "style": 2, "custom_id": "grp:pv", "label": "이 멤버로 비공개 대화",
+                      "emoji": {"name": "🔒"}})
+    return [{"type": 1, "components": first}, {"type": 1, "components": tt_buttons()}]
 
 
 def group_intro(cfg, tid):
     """새 소그룹 글에 봇이 자동으로 다는 안내+버튼. 반환: 성공 여부."""
-    body = {"content": "-# 🧵 이 대화용 버튼이에요.",
+    body = {"content": "-# 🧵 이 대화용 버튼이에요.", "flags": SILENT,
             "components": group_buttons(cfg), "allowed_mentions": {"parse": []}}
     try:
         bot.thread_call(tid, "POST", f"/channels/{tid}/messages", body)
@@ -1335,6 +1407,76 @@ def group_intro(cfg, tid):
     except RuntimeError as e:
         bot.log(f"소그룹 안내 버튼 달기 실패 ({str(e)[:100]})")
         return False
+
+
+def private_channel(cfg):
+    """소그룹 글에서 여는 비공개 대화가 들어갈 채널 (포럼 글 안엔 비공개 스레드를 못 만들어서 일반 채널에).
+    config group.private_channel_id, 없으면 thread_tools.panel_parent_ids 첫 번째. 없으면 None."""
+    g = cfg.get("group", {})
+    if "private_channel_id" in g:
+        return str(g["private_channel_id"] or "") or None
+    ids = (cfg.get("thread_tools") or {}).get("panel_parent_ids") or []
+    return str(ids[0]) if ids else None
+
+
+def group_private(cfg, src, by, me=None):
+    """[🔒 이 멤버로 비공개 대화]: 소그룹 글 후보(첫 글 태그·글쓴이·댓글러)를 비공개 대화 채널의 비공개 스레드에 바로 초대.
+    알림은 사람당 1번: 버튼·고정은 아무도 없을 때 올리고, 초대는 조용히(quiet_add), 마지막에 멘션 한 번.
+    같은 글에서 다시 누르면 새로 만들지 않고 기존 대화에 새 후보만 넣음. 반환: 누른 사람에게만 보일 안내."""
+    ch = private_channel(cfg)
+    if not ch:
+        return "비공개 대화 채널이 설정돼 있지 않아요."
+    by, src = str(by), str(src)
+    ids = [u for u in dict.fromkeys([by] + group_members(cfg, src)) if u != str(me)]
+    st = bot.load_state()
+    priv = st.setdefault("group", {}).setdefault("private", {})
+    tid = priv.get(src)
+    if tid:
+        try:
+            alive = bot.api("GET", f"/channels/{tid}") is not None
+        except RuntimeError:
+            alive = True  # 확인 못 하면 있다고 보고 다시 만들지 않음
+        if alive:
+            inside = set(thread_member_ids(cfg, tid, me))
+            new = [u for u in ids if u not in inside]
+            if not new:
+                return f"이미 열려 있어요: <#{tid}>"
+            ok, bad = quiet_add(tid, new)
+            ping(cfg, tid, by, [u for u in ok if u != by], again=True)
+            return f"이미 열려 있는 <#{tid}>에 {len(ok)}명을 더 넣었어요." + (f" (못 넣음 {len(bad)}명)" if bad else "")
+    try:
+        name = (bot.api("GET", f"/channels/{src}") or {}).get("name") or "소그룹 대화"
+    except RuntimeError:
+        name = "소그룹 대화"
+    try:
+        th = bot.api("POST", f"/channels/{ch}/threads", {
+            "name": f"🔒 {name}"[:100], "type": 12, "invitable": True, "auto_archive_duration": 10080})
+    except RuntimeError as e:
+        bot.log(f"비공개 대화 만들기 실패 ({str(e)[:100]})")
+        return "비공개 대화를 만들지 못했어요. 봇에 그 채널의 비공개 스레드 만들기 권한이 있는지 확인해 주세요."
+    tid = str(th["id"])
+    priv[src] = tid
+    bot.save_state(st)
+    body = dict(tt_panel(), content=f"-# 🧵 <#{src}> 글에서 연 비공개 대화예요. 아래 버튼으로 멤버를 부르거나 더할 수 있어요.")
+    tt_post_panel(cfg, tid, body)  # 아직 아무도 없을 때 올려서 버튼·고정 알림이 안 감
+    ok, bad = quiet_add(tid, ids)
+    ping(cfg, tid, by, [u for u in ok if u != by])
+    bot.log(f"비공개 대화 생성: {len(ok)}명")
+    return f"비공개 대화를 만들었어요: <#{tid}> ({len(ok)}명)" + (f"\n못 넣은 사람 {len(bad)}명이 있어요." if bad else "")
+
+
+def ping(cfg, tid, by, ids, again=False):
+    """초대된 사람에게 멘션 한 번 (메시지 1개 = 사람당 알림 1개). config group.private_ping=false면 안 보냄."""
+    if not ids or not cfg.get("group", {}).get("private_ping", True) or bot.DRY:
+        return
+    ids = ids[:TAG_MAX]
+    head = f"<@{by}>님이 " + ("이 대화에 초대했어요" if again else "비공개 대화를 열었어요")
+    try:
+        bot.thread_call(tid, "POST", f"/channels/{tid}/messages", {
+            "content": head + "\n" + " ".join(f"<@{u}>" for u in ids),
+            "allowed_mentions": {"parse": [], "users": ids}})
+    except RuntimeError as e:
+        bot.log(f"비공개 대화 멘션 실패 ({str(e)[:80]})")
 
 
 # ---------- 스레드 멤버 도구 (📣 멤버 전체 태그 · ➕ 멤버 추가) ----------
@@ -1359,14 +1501,15 @@ def tt_buttons():
 
 def tt_panel():
     """버튼만 달린 짧은 안내 (봇이 만들지 않은 비공개 스레드용)."""
-    return {"content": "-# 🧵 이 대화용 버튼이에요.",
+    return {"content": "-# 🧵 이 대화용 버튼이에요.", "flags": SILENT,
             "components": [{"type": 1, "components": tt_buttons()}], "allowed_mentions": {"parse": []}}
 
 
-def tt_post_panel(cfg, tid):
-    """버튼 메시지를 올리고 고정함(대화가 몰려도 위에 남도록). 고정 실패는 버튼 게시에 영향 없음."""
+def tt_post_panel(cfg, tid, body=None):
+    """버튼 메시지를 알림 없이 올리고 고정함(대화가 몰려도 위에 남도록). 고정 안내 시스템 메시지는 지움.
+    고정 실패는 버튼 게시에 영향 없음."""
     try:
-        msg = bot.thread_call(tid, "POST", f"/channels/{tid}/messages", tt_panel())
+        msg = bot.thread_call(tid, "POST", f"/channels/{tid}/messages", body or tt_panel())
     except RuntimeError as e:
         bot.log(f"스레드 버튼 달기 실패 ({str(e)[:100]})")
         return False
@@ -1376,6 +1519,8 @@ def tt_post_panel(cfg, tid):
             bot.thread_call(tid, "PUT", f"/channels/{tid}/pins/{mid}")
         except RuntimeError as e:
             bot.log(f"스레드 버튼 고정 실패 — 봇에 메시지 고정/관리 권한 필요 ({str(e)[:100]})")
+        else:
+            drop_pin_notice(tid, mid)
     return True
 
 

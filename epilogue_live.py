@@ -10,6 +10,7 @@
   자동 갱신 주간 일정표(/일정표), /달력, /입장버튼
 - 소그룹-대화 새 글마다 봇이 [이 멤버로 입장 기록]·[이 멤버로 기타 분배글] 버튼을 자동으로 달고, 글에 태그된 사람·댓글 단 사람을 후보로 미리 채움.
   입장 기록 화면의 [🔊 음성채널 사람 불러오기]는 접속자를 후보로 채우고 구경꾼은 빼서 확정 (음성 상태 인텐트 사용)
+- 소그룹 글의 [🔒 이 멤버로 비공개 대화]: 후보를 group.private_channel_id(없으면 panel_parent_ids 첫 채널) 비공개 스레드에 알림 없이 초대 + 멘션 1번
 - 소그룹 글(·config thread_tools.panel_parent_ids 아래 비공개 스레드)에 [📣 멤버 전체 태그]·[➕ 멤버 추가]·[➖ 멤버 제외] 버튼:
   그 스레드 멤버만 멘션(스레드 밖·길드 전체 알림 없음), 기본은 스레드 멤버만 누를 수 있음(thread_tools.who=anyone이면 누구나)
 - 대나무숲(익명 글쓰기, 3% 확률 실명 공개, 검수·신고·작성자 조회): epilogue_confess.py, /대나무숲·/대숲패널\n- 기존 epilogue_bot.py auto 작업을 2분마다 실행, 새 분배금 글·가입 인증 반응은 바로 처리
@@ -607,6 +608,10 @@ async def on_group_button(inter, cid):
     """소그룹-대화 글의 [이 멤버로 …] 버튼(grp:)과 미리 채운 확인 화면(gp:)."""
     parts = cid.split(":")
     uid = str(inter.user.id)
+    if cid == "grp:pv":  # 후보를 🔒 비공개 대화 채널의 비공개 스레드에 바로 초대 (확인 화면 없음)
+        await inter.response.defer(ephemeral=True, thinking=True)
+        note = await work(cool.group_private, CFG, str(inter.channel_id), uid, str(client.user.id))
+        return await inter.followup.send(note, ephemeral=True, allowed_mentions=NONE)
     if parts[0] == "grp":
         await inter.response.defer(ephemeral=True, thinking=True)
         ids = [u for u in await work(cool.group_members, CFG, str(inter.channel_id)) if u != uid]
