@@ -1550,6 +1550,9 @@ def pv_ensure_panel(cfg, me):
     except RuntimeError as e:
         bot.log(f"비공개 그룹방 안내 올리기 실패 — 봇에 그 채널 메시지 보내기 권한 필요 ({str(e)[:100]})")
         return None
+    if not msg:  # 채널이 없으면(404) api가 None을 돌려줌
+        bot.log("비공개 그룹방 안내 올리기 실패 — 비공개 대화 채널을 찾을 수 없어요 (group.private_channel_id 확인)")
+        return None
     mid = str(msg["id"])
     g["private_panel"] = {"ch": ch, "mid": mid}
     bot.save_state(st)

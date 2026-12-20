@@ -314,12 +314,12 @@ def pick_text(token, head):
     return f"{head}\n후보 {len(ids)}명: {who}\n-# 나는 자동 포함이에요. 빠질 사람은 아래에서 빼고, 맞으면 바로 버튼을 눌러 주세요."
 
 
-def voice_candidates(inter):
+def voice_candidates(inter, strict=False):
     """누른 사람이 있는 음성채널 접속자(봇·본인 제외). 안 들어가 있으면 사람이 2명 이상인 음성채널이 딱 하나일 때 그곳. (채널 이름, [id])."""
     uid = inter.user.id
     chans = [c for c in (inter.guild.voice_channels if inter.guild else [])]
     mine = next((c for c in chans if uid in c.voice_states), None)
-    if not mine:
+    if not mine and not strict:  # strict(비공개 대화): 내가 들어가 있는 채널만 — 남의 음성채널 사람을 초대하지 않게
         busy = [c for c in chans if len(c.voice_states) >= 2]
         mine = busy[0] if len(busy) == 1 else None
     if not mine:
@@ -564,16 +564,22 @@ async def on_extra_button(inter):
 
 
 async def pv_start(inter, raid=None, edit=False):
-    """비공개 대화 사람 고르기 화면: 음성채널에 있으면 그 사람들을 후보로, 아니면 빈 목록에서 고르기."""
-    name, ids = voice_candidates(inter)
+    """비공개 대화 사람 고르기 화면: 내가 음성채널에 있으면 같이 있는 사람을 후보로, 아니면 빈 목록에서 고르기.
+    봇 확인(사용자 조회)이 3초를 넘길 수 있어 먼저 응답을 미뤄 둠."""
+    if edit:
+        await inter.response.defer()
+    else:
+        await inter.response.defer(ephemeral=True, thinking=True)
+    name, ids = voice_candidates(inter, strict=True)
     ids = await drop_bots(inter.guild, ids) if ids else []
     token = new_pick(str(inter.user.id), ids, "pv", raid)
     head = (f"🔒 **{name}**에 있는 사람으로 비공개 대화를 만들까요? 구경만 하러 온 사람은 빼 주세요." if ids
             else "🔒 **같이 대화할 사람을 골라 주세요.** 한글 검색이 잘리면 [✏️ 이름으로 적기]를 눌러 주세요.")
     if edit:
-        return await inter.response.edit_message(content=pick_text(token, head), view=pick_view(token))
-    return await inter.response.send_message(pick_text(token, head), view=pick_view(token), ephemeral=True,
-                                             allowed_mentions=NONE)
+        return await inter.edit_original_response(content=pick_text(token, head), view=pick_view(token),
+                                                  allowed_mentions=NONE)
+    return await inter.followup.send(pick_text(token, head), view=pick_view(token), ephemeral=True,
+                                     allowed_mentions=NONE)
 
 
 async def pv_create(inter, st, ids):

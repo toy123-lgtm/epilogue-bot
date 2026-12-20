@@ -217,6 +217,13 @@ class PickViewTest(unittest.TestCase):
         ids = [c["custom_id"] for r in rows[1:] for c in r["components"]]
         self.assertTrue(all(i.startswith(f"gp:go:{t}:") for i in ids) and len(ids) == 5)
 
+    def test_voice_strict_ignores_others_channel(self):
+        from types import SimpleNamespace as N
+        busy = N(name="음성1", voice_states={5: 1, 6: 1})
+        inter = N(user=N(id=1), guild=N(voice_channels=[busy]))
+        self.assertEqual(self.live.voice_candidates(inter)[1], ["5", "6"])  # 기록: 바쁜 채널 하나면 그곳
+        self.assertEqual(self.live.voice_candidates(inter, strict=True), (None, []))  # 비공개 대화: 내가 없으면 안 채움
+
     def test_fixed_raid_and_extra(self):
         t = self.live.new_pick("1", [], "rec", "zakum")
         rows = self.comps(t)
@@ -342,6 +349,18 @@ class PvPanelTest(unittest.TestCase):
         res, calls = self.run_with(st, saved_exists=False)
         self.assertEqual(res, "posted")
         self.assertEqual(st["group"]["private_panel"]["mid"], "M1")
+
+    def test_missing_channel_returns_none(self):
+        calls = []
+
+        def api(method, path, body=None, **kw):
+            calls.append((method, path))
+            return None  # 404 = None
+        with mock.patch.object(bot, "api", api), mock.patch.object(bot, "DRY", False), \
+                mock.patch.object(bot, "log", lambda *a: None), mock.patch.object(bot, "load_state", lambda: {}), \
+                mock.patch.object(bot, "save_state", lambda s: None):
+            self.assertIsNone(cool.pv_ensure_panel(self.CFG, "999"))
+        self.assertNotIn(("PUT", "/channels/300/pins/None"), calls)
 
     def test_pins_unreadable_does_not_post(self):
         res, calls = self.run_with({}, pins_fail=True)
