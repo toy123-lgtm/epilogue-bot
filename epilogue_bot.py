@@ -1416,38 +1416,20 @@ def attendance(cfg):
             x["att"] = True
         save_state(st)
         return
-    guild_role = ac.get("guild_role_id") or cfg.get("poll", {}).get("mention_role_id")
-    alias = ac.get("aliases", {})
     for x in todo:
         if x.get("remind_msg") and staff_x(cfg, x["remind_ch"], x["remind_msg"]):
             log(f"{x['date']}: 운영진이 출발 알림에 ❌ → 그날 출석 반영 안 함")
             x["att"] = True
             save_state(st)
             continue
-        names, guests = [], 0
-        for uid in x["ids"]:
-            mem = api("GET", f"/guilds/{cfg['guild_id']}/members/{uid}")
-            if not mem:
-                continue
-            if guild_role and guild_role not in mem["roles"]:
-                guests += 1
-                continue
-            raw = mem.get("nick") or mem["user"].get("global_name") or mem["user"]["username"]
-            nick = raw.split("/")[0].strip()
-            names.append(alias.get(nick, nick))
+        names, guests = att_names(cfg, x["ids"])
         y, mo, d = map(int, x["date"].split("-"))
         label = f"{mo:02d}/{d:02d}({x['day']})"
         log(f"출석 시트 반영 {label}: 길드원 {len(names)}명, 제외 {guests}명")
         if DRY:
             x["att"] = True
             continue
-        req = urllib.request.Request(url, data=json.dumps({"label": label, "names": names}).encode(),
-                                     headers={"Content-Type": "application/json"}, method="POST")
-        try:
-            with urllib.request.urlopen(req, timeout=60) as r:
-                res = json.loads(r.read() or b"{}")
-        except Exception as e:  # 시트 주소에는 비밀 키가 있어 오류 문구에 남기지 않음
-            raise RuntimeError(f"출석 시트 연결 실패 ({type(e).__name__})")
+        res = sheet_post(url, label, names)
         status = res.get("status")
         if status == "ok":
             miss = res.get("unmatched", [])
@@ -1465,6 +1447,41 @@ def attendance(cfg):
         notify(cfg, text)
         x["att"] = True
         save_state(st)
+
+
+def att_names(cfg, ids):
+    """디스코드 ID → 출석 시트 이름(서버 닉 '닉/직업/레벨'의 첫 칸, 별칭 적용). 길드원 역할 없는 손님·용병은 셈만.
+    반환: (이름 목록, 제외 인원)"""
+    ac = cfg.get("attendance", {})
+    guild_role = ac.get("guild_role_id") or cfg.get("poll", {}).get("mention_role_id")
+    alias = ac.get("aliases", {})
+    names, guests = [], 0
+    for uid in ids:
+        mem = api("GET", f"/guilds/{cfg['guild_id']}/members/{uid}")
+        if not mem:
+            continue
+        if guild_role and guild_role not in mem["roles"]:
+            guests += 1
+            continue
+        raw = mem.get("nick") or mem["user"].get("global_name") or mem["user"]["username"]
+        nick = raw.split("/")[0].strip()
+        names.append(alias.get(nick, nick))
+    return names, guests
+
+
+def sheet_post(url, label, names, mode=None):
+    """출석 시트 웹 앱에 회차 반영 요청. mode='replace'면 같은 날짜 회차의 체크를 이 명단으로 덮어씀
+    (시트 스크립트가 replace를 모르는 옛 버전이면 exists가 돌아옴)."""
+    body = {"label": label, "names": names}
+    if mode:
+        body["mode"] = mode
+    req = urllib.request.Request(url, data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.loads(r.read() or b"{}")
+    except Exception as e:  # 시트 주소에는 비밀 키가 있어 오류 문구에 남기지 않음
+        raise RuntimeError(f"출석 시트 연결 실패 ({type(e).__name__})")
 
 
 def resolve_names(cfg, names):

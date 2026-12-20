@@ -696,6 +696,20 @@ async def on_thread_tool(inter, cid):
     if cid in ("tt:add", "tt:del"):
         # 사람 선택 메뉴는 한글 검색 때 글자가 잘려 보여서 이름 입력창으로. 입력창은 바로 열려 3초 제한에도 안 걸림
         return await inter.response.send_modal(ThreadNamesModal(cid == "tt:add"))
+    if cid == "tt:ok":  # 날짜를 골라야 반영 (잘못 눌러도 시트가 바로 바뀌지 않게)
+        if not set(CFG.get("staff_role_ids") or []) & set(roles_of(inter)):
+            return await inter.response.send_message("운영진만 확정할 수 있어요.", ephemeral=True)
+        v = discord.ui.View(timeout=300)
+        for i, lab in enumerate(cool.confirm_labels()):
+            v.add_item(discord.ui.Button(style=discord.ButtonStyle.success if i == 1 else discord.ButtonStyle.secondary,
+                                         label=lab + (" 오늘" if i == 1 else ""), custom_id=f"tt:okd:{lab}"))
+        return await inter.response.send_message(
+            "📒 **어느 날짜로 확정할까요?** 지금 이 스레드 멤버(손님·용병 제외)로 출석 시트 그 날짜 회차를 맞추고, "
+            "새로 확정된 사람에게만 멘션을 한 번 보내요.", view=v, ephemeral=True)
+    if cid.startswith("tt:okd:"):
+        await inter.response.edit_message(content="출석 시트에 반영 중…", view=None)
+        note = await work(cool.tt_confirm, CFG, tid, uid, roles_of(inter), cid[len("tt:okd:"):], me)
+        return await inter.edit_original_response(content=note, allowed_mentions=NONE)
     if cid in ("tt:sel", "tt:rm"):
         res = ((inter.data or {}).get("resolved") or {}).get("users", {})
         ids = [str(u) for u in (inter.data or {}).get("values", []) if not res.get(str(u), {}).get("bot")]
@@ -1012,6 +1026,13 @@ async def setup_hook():
 @client.event
 async def on_ready():
     logging.info("접속: %s (DRY=%s)", client.user, bot.DRY)
+    global PANELS_DONE
+    if not PANELS_DONE:  # 반영 때 1번: 기존 비공개 대화의 버튼 줄을 새 버튼으로
+        PANELS_DONE = True
+        await bg(cool.tt_refresh_panels, CFG, str(client.user.id))
+
+
+PANELS_DONE = False
 
 
 if __name__ == "__main__":
