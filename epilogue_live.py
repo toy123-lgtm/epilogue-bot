@@ -10,6 +10,7 @@
   자동 갱신 주간 일정표(/일정표), /달력, /입장버튼
 - 소그룹-대화 새 글마다 봇이 [이 멤버로 입장 기록]·[이 멤버로 기타 분배글] 버튼을 자동으로 달고, 글에 태그된 사람·댓글 단 사람을 후보로 미리 채움.
   입장 기록 화면의 [🔊 음성채널 사람 불러오기]는 접속자를 후보로 채우고 구경꾼은 빼서 확정 (음성 상태 인텐트 사용)
+- 입장 기록 선택 화면의 [🔒 비공개 대화 만들기]: 포럼 글 없이 고른 사람(음성채널 접속자 미리 채움)으로 바로 비공개 대화. 대화 안 [🗓️ 입장 기록]은 대화 멤버를 후보로 채움
 - 소그룹 글의 [🔒 이 멤버로 비공개 대화]: 후보를 group.private_channel_id(없으면 panel_parent_ids 첫 채널) 비공개 스레드에 알림 없이 초대 + 멘션 1번
 - 소그룹 글(·config thread_tools.panel_parent_ids 아래 비공개 스레드)에 [📣 멤버 전체 태그]·[➕ 멤버 추가]·[➖ 멤버 제외] 버튼:
   그 스레드 멤버만 멘션(스레드 밖·길드 전체 알림 없음), 기본은 스레드 멤버만 누를 수 있음(thread_tools.who=anyone이면 누구나)
@@ -250,7 +251,11 @@ class PickView(discord.ui.View):
                                 custom_id=f"raid:solo:{key}")
         vc = discord.ui.Button(label="음성채널 사람 불러오기", emoji="🔊", style=discord.ButtonStyle.primary, row=1,
                                custom_id=f"raid:voice:{key}")
-        for it in (sel, vc, btn):
+        items = [sel, vc, btn]
+        if cool.private_channel(CFG):  # 기록 대신(또는 전에) 고른 사람끼리 비공개 대화부터
+            items.append(discord.ui.Button(label="비공개 대화 만들기", emoji="🔒", style=discord.ButtonStyle.secondary,
+                                           row=1, custom_id=f"raid:pv:{key}"))
+        for it in items:
             it.callback = self.noop
             self.add_item(it)
 
@@ -279,9 +284,15 @@ def pick_view(token):
     defaults = [discord.Object(id=int(u)) for u in st["ids"][:24]]
     v.add_item(discord.ui.UserSelect(placeholder="빼거나 더할 사람 고르기", min_values=0, max_values=24,
                                      default_values=defaults, custom_id=f"gp:sel:{token}"))
-    if st["mode"] == "rec" and st["raid"]:
+    if st["mode"] == "pv":
+        v.add_item(discord.ui.Button(label="이 멤버로 비공개 대화", emoji="🔒", style=discord.ButtonStyle.success, row=1,
+                                     custom_id=f"gp:pv:{token}"))
+    elif st["mode"] == "rec" and st["raid"]:
         v.add_item(discord.ui.Button(label="이대로 기록", emoji="✅", style=discord.ButtonStyle.success, row=1,
                                      custom_id=f"gp:go:{token}:{st['raid']}"))
+        if cool.private_channel(CFG):
+            v.add_item(discord.ui.Button(label="이 멤버로 비공개 대화", emoji="🔒", style=discord.ButtonStyle.secondary,
+                                         row=1, custom_id=f"gp:pv:{token}"))
     elif st["mode"] == "rec":
         for k, r in cool.active(CFG).items():
             v.add_item(discord.ui.Button(label=r["name"], emoji=r["emoji"] or None, style=discord.ButtonStyle.primary, row=1,
@@ -573,6 +584,13 @@ async def on_raid_button(inter, cid):
         token = new_pick(uid, ids, "rec", arg)
         return await inter.response.edit_message(
             content=pick_text(token, f"🔊 **{name}**에 있는 사람을 불러왔어요. 구경만 하러 온 사람은 빼 주세요."), view=pick_view(token))
+    if act == "pv":  # 기록 화면 → 비공개 대화: 음성채널에 있으면 그 사람들을 후보로, 아니면 빈 목록에서 고르기
+        name, ids = voice_candidates(inter)
+        ids = await drop_bots(inter.guild, ids) if ids else []
+        token = new_pick(uid, ids, "pv", arg)
+        head = (f"🔒 **{name}**에 있는 사람으로 비공개 대화를 만들까요? 구경만 하러 온 사람은 빼 주세요." if ids
+                else "🔒 **같이 대화할 사람을 골라 주세요.** 한글 이름이 검색에서 잘리면, 대화를 만든 뒤 [➕ 멤버 추가]로 이름을 적어 넣어도 돼요.")
+        return await inter.response.edit_message(content=pick_text(token, head), view=pick_view(token))
     if act == "add":
         return await inter.response.send_message("파티에 추가할 사람을 골라 주세요. 스레드에 초대되고 카드·다시 입장 가능 시각에 반영돼요.",
                                                  view=AddView(arg), ephemeral=True)
@@ -628,15 +646,29 @@ async def on_group_button(inter, cid):
         res = ((inter.data or {}).get("resolved") or {}).get("users", {})
         st["ids"] = [str(u) for u in (inter.data or {}).get("values", []) if not res.get(str(u), {}).get("bot")]
         return await inter.response.defer()
+    if act == "pv":  # 한 번만: 토큰을 먼저 지워 두 번 눌러도 대화가 두 개 생기지 않음
+        if not [u for u in st["ids"] if u != uid]:
+            return await inter.response.send_message("같이 대화할 사람을 위에서 한 명 이상 골라 주세요.", ephemeral=True)
+        PICKS.pop(token, None)
+        await inter.response.edit_message(content="비공개 대화 만드는 중…", view=None)
+        name = f"{cool.raid(CFG, st['raid'])['name']} · {inter.user.display_name}" if st.get("raid") in cool.active(CFG) \
+            else inter.user.display_name
+        try:
+            note = await work(cool.pick_private, CFG, uid, st["ids"], str(client.user.id), name)
+        except Exception as e:
+            logging.exception("비공개 대화 만들기 실패")
+            note = f"비공개 대화를 만들지 못했어요: {str(e)[:150]}"
+        return await inter.edit_original_response(content=note, allowed_mentions=NONE)
     key = parts[3]
     if act == "go":
         await inter.response.edit_message(content="기록 중…", view=None)
         ch = str(inter.channel_id)  # 파티 스레드는 이 채널 아래에 만들어짐
         rec = str(CFG.get("group", {}).get("record_channel_id") or "")
         src = None
-        if rec and str(getattr(inter.channel, "parent_id", "")) in cool.group_forums(CFG):
-            ch = rec  # 포럼 글 안에서는 스레드를 또 만들 수 없어서 파티-공지 채널에 기록
-            src = str(inter.channel_id)
+        homes = cool.group_forums(CFG) | cool.tt_conf(CFG)["parent_ids"] | {cool.private_channel(CFG) or ""}
+        if rec and str(getattr(inter.channel, "parent_id", "") or "") in homes - {""}:
+            ch = rec  # 포럼 글·비공개 대화 안에서는 스레드를 또 만들 수 없어서 파티-공지 채널에 기록
+            src = str(inter.channel_id)  # 분배가 끝나면 이 글·대화도 같이 보관
         try:
             ok, note = await work(lambda: cool.record(CFG, key, uid, st["ids"], ch, src=src))
         except Exception as e:
@@ -712,6 +744,12 @@ async def on_thread_tool(inter, cid):
     uid, tid, me = str(inter.user.id), str(inter.channel_id), str(client.user.id)
     if cid == "tt:dist":
         return await dist_ui.start(inter)
+    if cid == "tt:rec":  # 비공개 대화 [🗓️ 입장 기록]: 이 대화 멤버를 후보로 채운 기록 화면
+        await inter.response.defer(ephemeral=True, thinking=True)
+        ids = [u for u in await work(cool.thread_member_ids, CFG, tid, me) if u != uid][:24]  # 선택 메뉴에 보이는 만큼만
+        token = new_pick(uid, ids, "rec")
+        return await inter.followup.send(pick_text(token, "🗓️ **어느 레이드에 입장했나요?**"), view=pick_view(token),
+                                         ephemeral=True, allowed_mentions=NONE)
     if cid == "tt:tag":
         await inter.response.defer(ephemeral=True, thinking=True)
         return await inter.followup.send(await work(cool.tag_all, CFG, tid, uid, me), ephemeral=True, allowed_mentions=NONE)

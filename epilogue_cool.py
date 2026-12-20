@@ -1448,21 +1448,50 @@ def group_private(cfg, src, by, me=None):
         name = (bot.api("GET", f"/channels/{src}") or {}).get("name") or "소그룹 대화"
     except RuntimeError:
         name = "소그룹 대화"
+
+    def remember(tid):  # 스레드를 만들자마자 저장: 초대 중 오류·재시작이 나도 다시 눌렀을 때 대화가 두 개 안 생김
+        st = bot.load_state()
+        st.setdefault("group", {}).setdefault("private", {})[src] = tid
+        bot.save_state(st)
+    return open_private(cfg, ch, by, ids, name,
+                        f"-# 🧵 <#{src}> 글에서 연 비공개 대화예요. 아래 버튼으로 멤버를 부르거나 더할 수 있어요.",
+                        on_created=remember)[1]
+
+
+def open_private(cfg, ch, by, ids, name, intro, on_created=None):
+    """비공개 대화 채널(ch)에 비공개 스레드를 만들고 ids를 조용히 넣은 뒤 멘션 1번. (tid 또는 None, 안내)
+    알림은 사람당 1번: 버튼·고정은 아무도 없을 때 올리고, 초대는 조용히(quiet_add), 마지막에 멘션 한 번."""
+    by = str(by)
     try:
         th = bot.api("POST", f"/channels/{ch}/threads", {
             "name": f"🔒 {name}"[:100], "type": 12, "invitable": True, "auto_archive_duration": 10080})
     except RuntimeError as e:
         bot.log(f"비공개 대화 만들기 실패 ({str(e)[:100]})")
-        return "비공개 대화를 만들지 못했어요. 봇에 그 채널의 비공개 스레드 만들기 권한이 있는지 확인해 주세요."
+        return None, "비공개 대화를 만들지 못했어요. 봇에 그 채널의 비공개 스레드 만들기 권한이 있는지 확인해 주세요."
     tid = str(th["id"])
-    priv[src] = tid
-    bot.save_state(st)
-    body = dict(tt_panel(cfg), content=f"-# 🧵 <#{src}> 글에서 연 비공개 대화예요. 아래 버튼으로 멤버를 부르거나 더할 수 있어요.")
-    tt_post_panel(cfg, tid, body)  # 아직 아무도 없을 때 올려서 버튼·고정 알림이 안 감
+    if on_created:
+        on_created(tid)
+    tt_post_panel(cfg, tid, dict(tt_panel(cfg), content=intro))  # 아직 아무도 없을 때 올려서 버튼·고정 알림이 안 감
     ok, bad = quiet_add(tid, ids)
     ping(cfg, tid, by, [u for u in ok if u != by])
     bot.log(f"비공개 대화 생성: {len(ok)}명")
-    return f"비공개 대화를 만들었어요: <#{tid}> ({len(ok)}명)" + (f"\n못 넣은 사람 {len(bad)}명이 있어요." if bad else "")
+    return tid, (f"비공개 대화를 만들었어요: <#{tid}> ({len(ok)}명)"
+                 + (f"\n못 넣은 사람 {len(bad)}명이 있어요." if bad else ""))
+
+
+def pick_private(cfg, by, ids, me=None, name=None):
+    """입장 기록 선택 화면의 [🔒 이 멤버로 비공개 대화]: 고른 사람 + 나를 비공개 대화 채널의 새 비공개 스레드에 초대.
+    (포럼 글 없이 바로) 반환: 누른 사람에게만 보일 안내."""
+    ch = private_channel(cfg)
+    if not ch:
+        return "비공개 대화 채널이 설정돼 있지 않아요."
+    by = str(by)
+    ids = [u for u in dict.fromkeys([by] + [str(u) for u in ids]) if u and u != str(me)]
+    if len(ids) < 2:
+        return "같이 대화할 사람을 한 명 이상 골라 주세요."
+    _, note = open_private(cfg, ch, by, ids, name or "소규모 대화",
+                           "-# 🧵 비공개 대화예요. 아래 버튼으로 멤버를 부르거나 더하고, 다녀와서 입장 기록·분배표를 만들 수 있어요.")
+    return note
 
 
 def ping(cfg, tid, by, ids, again=False):
@@ -1492,16 +1521,20 @@ def tt_conf(cfg):
             "parent_ids": {str(x) for x in (c.get("panel_parent_ids") or [])}}
 
 
-def tt_buttons():
-    return [{"type": 2, "style": 2, "custom_id": "tt:tag", "label": "멤버 전체 태그", "emoji": {"name": "📣"}},
+def tt_buttons(rec=False):
+    """스레드 도구 버튼 줄. rec=True(비공개 대화)면 [🗓️ 입장 기록]도 (소그룹 글은 위 줄에 이미 있어서 뺌)."""
+    row = [{"type": 2, "style": 2, "custom_id": "tt:tag", "label": "멤버 전체 태그", "emoji": {"name": "📣"}},
             {"type": 2, "style": 2, "custom_id": "tt:add", "label": "멤버 추가", "emoji": {"name": "➕"}},
             {"type": 2, "style": 2, "custom_id": "tt:del", "label": "멤버 제외", "emoji": {"name": "➖"}},
             {"type": 2, "style": 1, "custom_id": "tt:dist", "label": "분배표 만들기", "emoji": {"name": "🧮"}}]
+    if rec:
+        row.append({"type": 2, "style": 1, "custom_id": "tt:rec", "label": "입장 기록", "emoji": {"name": "🗓️"}})
+    return row
 
 
 def tt_panel(cfg=None):
     """버튼만 달린 짧은 안내 (비공개 대화 스레드용)."""
-    row = tt_buttons()
+    row = tt_buttons(rec=True)
     return {"content": "-# 🧵 이 대화용 버튼이에요.", "flags": SILENT,
             "components": [{"type": 1, "components": row}], "allowed_mentions": {"parse": []}}
 
