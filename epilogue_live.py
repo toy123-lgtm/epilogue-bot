@@ -823,7 +823,7 @@ async def on_thread_tool(inter, cid):
             return await inter.followup.send(why, ephemeral=True)
         v = discord.ui.View(timeout=None)
         v.add_item(discord.ui.Button(label="정말 삭제", emoji="🗑️", style=discord.ButtonStyle.danger, custom_id="tt:dropok"))
-        return await inter.followup.send("이 방과 대화 내용이 모두 사라져요. 되돌릴 수 없어요. 지울까요?", view=v, ephemeral=True)
+        return await inter.followup.send("이 방과 대화 내용이 모두 사라져요. 이 방에서 한 입장 기록도 같이 지워져요. 되돌릴 수 없어요. 지울까요?", view=v, ephemeral=True)
     if cid == "tt:dropok":
         await inter.response.edit_message(content="지우는 중…", view=None)
         note = await work(cool.drop_room, CFG, tid, uid, roles_of(inter), me)

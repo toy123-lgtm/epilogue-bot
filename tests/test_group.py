@@ -472,8 +472,10 @@ class RoomMergeTest(unittest.TestCase):
             cool._remove_card(p)
             self.assertNotIn(("DELETE", "/channels/R", None), f.calls)
             # 같은 방에서 또 기록해도 방에 (부모 채널로 새지 않음)
-            ok, note = cool.record(CCFG, "toad", "4", ["5"], "R", room_parent="300")
+            ok, note = cool.record(CCFG, "toad", "4", ["5"], "R")  # 알림의 '같은 파티로' 버튼처럼 room_parent 없이
             self.assertEqual(f.of("POST", "/threads"), [])
+            self.assertTrue(list(f.state["raid"]["parties"].values())[-1].get("room"))
+            self.assertIsNone(cool._party_of("R"))  # ➕/➖ 멤버 버튼은 계속 됨
 
     def test_owner_from_ping_message(self):
         calls = []

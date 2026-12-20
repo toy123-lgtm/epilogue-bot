@@ -406,9 +406,15 @@ def record(cfg, key, by, members, ch, at_text=None, now=None, src=None, room_par
     st, r = _st()
     ch = str(ch)
     for q in r["parties"].values():  # 파티 스레드 안(알림의 버튼 등)에서 기록하면 원래 채널에 새 스레드
-        if q.get("ch") == ch and q.get("parent") and not q.get("room"):
-            ch = q["parent"]
+        if q.get("ch") == ch and q.get("parent"):
+            if q.get("room"):  # 대화방 안의 알림·카드 버튼으로 다시 기록: 그 방에 그대로
+                room_parent = room_parent or q["parent"]
+            else:
+                ch = q["parent"]
             break
+    if room_parent and members == "all":  # 길드 전체 레이드는 모두 보이는 기록 채널에
+        ch = str(cfg.get("group", {}).get("record_channel_id") or ch)
+        room_parent = None
     dup = clash(cfg, r["parties"], key, members, at)
     if dup:
         return False, dup
@@ -1769,7 +1775,7 @@ def tt_post_panel(cfg, tid, body=None):
 def _party_of(tid):
     _, r = _st()
     for p in r["parties"].values():
-        if p.get("parent") and p.get("ch") == str(tid):
+        if p.get("parent") and p.get("ch") == str(tid) and not p.get("room"):  # 대화방은 파티 스레드가 아님
             return p
     return None
 
