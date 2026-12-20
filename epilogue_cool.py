@@ -899,6 +899,26 @@ def draw(cfg, pid, uid, roles, item, count_text, now=None, rng=None):
     return f"추첨했어요. 결과는 <#{p['ch']}>에 모두 보이게 올렸어요."
 
 
+DRAW_NEXT = [{"type": 1, "components": [
+    {"type": 2, "style": 2, "custom_id": "dr:next", "label": "아이템 추첨하기", "emoji": {"name": "🎲"}}]}]
+
+
+def move_draw_button(ch, mid):
+    """추첨 채널에서 [🎲 아이템 추첨하기] 버튼은 항상 마지막 추첨 글에만: 새 결과에 달고, 앞 글에서는 뺌."""
+    if not mid:
+        return
+    st = bot.load_state()
+    last = st.setdefault("group", {}).setdefault("draw_last", {})
+    old = last.get(str(ch))
+    last[str(ch)] = str(mid)
+    bot.save_state(st)
+    if old and old != str(mid):
+        try:
+            bot.api("PATCH", f"/channels/{ch}/messages/{old}", {"components": []})
+        except RuntimeError as e:
+            bot.log(f"이전 추첨 버튼 떼기 실패 ({str(e)[:80]})")
+
+
 def draw_free(cfg, ch, uid, members, item, count_text, now=None, rng=None):
     """/추첨: 입장 기록 없이 대상을 직접 골라 추첨(길드대항전·혼테일 등). 결과는 명령을 쓴 채널에 게시."""
     now = now or now_ms()
@@ -908,8 +928,10 @@ def draw_free(cfg, ch, uid, members, item, count_text, now=None, rng=None):
         return err
     winners = pick(pool, n, rng)
     if not bot.DRY:
-        bot.thread_call(str(ch), "POST", f"/channels/{ch}/messages",
-                        {"content": draw_text(item, pool, winners, uid, now), "allowed_mentions": {"parse": []}})
+        msg = bot.thread_call(str(ch), "POST", f"/channels/{ch}/messages",
+                              {"content": draw_text(item, pool, winners, uid, now), "allowed_mentions": {"parse": []},
+                               "components": DRAW_NEXT})
+        move_draw_button(ch, (msg or {}).get("id"))
     bot.log("아이템 추첨(/추첨)")
     return "추첨했어요. 결과는 이 채널에 모두 보이게 올렸어요."
 
