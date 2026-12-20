@@ -513,10 +513,10 @@ class DrawTest(unittest.TestCase):
         win = self.parties()["p1"]["draws"][0]["win"]
         self.assertEqual(len(set(win)), 3)
 
-    def test_card_has_draw_button_only_for_party(self):
+    def test_card_has_no_draw_button(self):  # 아이템 추첨은 별도 채널에서 해서 카드에서 뺌 (토이 12/20), /추첨 명령은 그대로
         cool.record(self.cfg, "toad", "5", ["6"], "CH", now=self.t0)
         ids = [b["custom_id"] for row in self.posts()[0]["components"] for b in row["components"]]
-        self.assertIn("raid:draw:p1", ids)
+        self.assertNotIn("raid:draw:p1", ids)
         self.calls.clear()
         cool.record(self.cfg, "horntail", "5", [], "CH", now=self.t0)
         ids = [b["custom_id"] for row in self.posts()[0]["components"] for b in row["components"]]

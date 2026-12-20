@@ -130,10 +130,23 @@ class RemoveMembersTest(unittest.TestCase):
             self.assertIn("뺄 사람이 없어요", cool.tt_remove_members(CFG, "9", "1", ["5"], ME))
         self.assertEqual(f.deleted, [])
 
-    def test_party_thread_points_to_card(self):
-        parties = {"p1": {"raid": "zakum", "members": ["1", "2"], "ch": "9", "parent": "55"}}
+    def test_party_thread_removes_from_record_and_thread(self):
+        parties = {"p1": {"raid": "zakum", "members": ["1", "2", "3"], "subs": ["2"], "ch": "9", "parent": "55", "msg": "m"}}
+        with Fake(["1", "2", "3"], parties=parties) as f, mock.patch.object(bot, "DRY", False), \
+                mock.patch.object(bot, "save_state", lambda s: None), mock.patch.object(cool, "refresh_board", lambda *a, **k: None), \
+                mock.patch.object(cool, "_edit_card", lambda *a, **k: None):
+            note = cool.tt_remove_members(CFG, "9", "1", ["2"], ME)
+        self.assertIn("뺐어요", note)
+        self.assertEqual(parties["p1"]["members"], ["1", "3"])  # 기록(쿨타임·카드)에서도 빠짐
+        self.assertEqual(parties["p1"]["out"], ["2"])
+        self.assertEqual(parties["p1"]["subs"], [])
+        self.assertEqual(f.deleted, ["2"])  # 스레드에서도
+
+    def test_party_cannot_remove_everyone(self):
+        parties = {"p1": {"raid": "zakum", "members": ["1", "2"], "ch": "9", "parent": "55", "msg": "m"}}
         with Fake(["1", "2"], parties=parties) as f:
-            self.assertIn("내 기록 빼기", cool.tt_remove_members(CFG, "9", "1", ["2"], ME))
+            self.assertIn("모두 뺄 수는", cool.tt_remove_members(CFG, "9", "1", ["1", "2"], ME))
+        self.assertEqual(parties["p1"]["members"], ["1", "2"])
         self.assertEqual(f.deleted, [])
 
 
@@ -147,6 +160,7 @@ class ButtonsTest(unittest.TestCase):
             p = {"raid": "zakum", "at": 0, "members": ["1"], "by": "1", "ch": "9", "parent": "55"}
             rows = cool.card({}, "p1", p)["components"]
             self.assertIn("tt:tag", [c["custom_id"] for r in rows for c in r["components"]])  # 파티 스레드: 📣 (토이 12/20)
+            self.assertIn("tt:del", [c["custom_id"] for r in rows for c in r["components"]])  # 인원 빼기
             room = cool.card({}, "p1", dict(p, room=True))["components"]
             self.assertNotIn("tt:tag", [c["custom_id"] for r in room for c in r["components"]])  # 대화방엔 버튼 줄에 이미 있음
         self.assertTrue(all(len(r["components"]) <= 5 for r in rows))

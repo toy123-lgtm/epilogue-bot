@@ -277,11 +277,11 @@ def card(cfg, pid, p):
     if p["members"] != "all":
         btns.insert(2, {"type": 2, "style": 1, "custom_id": f"raid:post:{pid}", "label": "분배글 고치기" if p.get("post") else "분배글 만들기",
                         "emoji": {"name": "📝"}})
-        rows.append({"type": 1, "components": [  # 한 줄에 버튼 5개까지라 둘째 줄
-            {"type": 2, "style": 2, "custom_id": f"raid:draw:{pid}", "label": "아이템 추첨", "emoji": {"name": "🎲"}},
+        rows.append({"type": 1, "components": [  # 한 줄에 버튼 5개까지라 둘째 줄 (아이템 추첨은 별도 채널에서 해서 뺌)
             {"type": 2, "style": 2, "custom_id": f"raid:add:{pid}", "label": "인원 추가", "emoji": {"name": "➕"}}]})
         if p.get("parent") and not p.get("room"):  # 파티 스레드: 파티원 한 번에 부르기 (대화방엔 위 버튼 줄에 이미 있음)
-            rows[1]["components"] += [{"type": 2, "style": 2, "custom_id": "tt:tag", "label": "멤버 전체 태그",
+            rows[1]["components"] += [{"type": 2, "style": 2, "custom_id": "tt:del", "label": "인원 빼기", "emoji": {"name": "➖"}},
+                                      {"type": 2, "style": 2, "custom_id": "tt:tag", "label": "멤버 전체 태그",
                                        "emoji": {"name": "📣"}}, RENAME, CLOSE]
     return {"content": body[:1990], "components": rows, "allowed_mentions": {"parse": []}}
 
@@ -613,7 +613,7 @@ def _edit_card(cfg, pid, p):
             bot.log(f"카드 수정 실패 ({str(e)[:80]})")
 
 
-CARD_V = 3  # 카드 버튼 줄이 바뀔 때 올림 (📣·📁 추가 = 2, ✏️ 이름 바꾸기 추가 = 3)
+CARD_V = 4  # ✏️ 이름 바꾸기 추가 = 3, 🎲 아이템 추첨 빼고 ➖ 인원 빼기 = 4. 이전: 카드 버튼 줄이 바뀔 때 올림 (📣·📁 추가 = 2, ✏️ 이름 바꾸기 추가 = 3)
 
 
 def refresh_cards(cfg):
@@ -1992,13 +1992,51 @@ def tt_add_members(cfg, tid, uid, ids, me=None):
     return "\n".join(lines)
 
 
+def party_remove(cfg, tid, p, ids, members):
+    """파티 카드 [➖ 인원 빼기]: 고른 사람을 입장 기록(카드·쿨타임·알림)과 파티 스레드에서 같이 뺌.
+    기록은 마지막 한 명이 남아야 해서(전부 빼려면 [내 기록 빼기]) 남는 사람이 없으면 거절."""
+    if p["members"] == "all":
+        return "길드 전체 기록에서는 사람을 뺄 수 없어요."
+    out = [u for u in dict.fromkeys(str(i) for i in ids) if u in p["members"]]
+    if not out:
+        return "뺄 사람이 없어요. 이 파티원이 아니거나 고르지 않았어요."
+    if len(out) >= len(p["members"]):
+        return "파티원을 모두 뺄 수는 없어요. 기록을 지우려면 카드의 **내 기록 빼기**를 써 주세요."
+    st, r = _st()
+    pid = next((k for k, q in r["parties"].items() if q is p or (q.get("ch") == p.get("ch") and q.get("msg") == p.get("msg"))), None)
+    live = r["parties"].get(pid) if pid else None
+    if live is None:
+        return "이미 없는 기록이에요."
+    for u in out:
+        live["members"].remove(u)
+        live.setdefault("out", []).append(u)  # 카드에 '빠짐'으로 표시
+        if u in live.get("subs", []):
+            live["subs"].remove(u)
+    bot.save_state(st)
+    gone = []
+    if not bot.DRY:
+        for u in out:
+            try:
+                bot.thread_call(tid, "DELETE", f"/channels/{tid}/thread-members/{u}")
+            except RuntimeError as e:
+                bot.log(f"파티 스레드 멤버 제외 실패 ({str(e)[:80]})")
+                gone.append(u)
+        _edit_card(cfg, pid, live)
+        refresh_board(cfg)
+    note = "뺐어요: " + " ".join(f"<@{u}>" for u in out)
+    if gone:
+        note += "\n기록에선 뺐지만 스레드에서는 못 뺐어요: " + " ".join(f"<@{u}>" for u in gone)
+    return note
+
+
 def tt_remove_members(cfg, tid, uid, ids, me=None):
     """[➖ 멤버 제외]: 고른 사람을 스레드에서 뺌 (중간에 빠진 사람·탈퇴한 길드원 정리). 봇 자신은 못 뺌."""
     members = thread_member_ids(cfg, tid, me)
     if not tt_allowed(cfg, uid, members):
         return "이 스레드 멤버만 사람을 뺄 수 있어요."
-    if _party_of(tid):
-        return "파티 스레드는 입장 기록과 같이 관리돼요. 카드의 **내 기록 빼기**를 써 주세요."
+    p = _party_of(tid)
+    if p:
+        return party_remove(cfg, tid, p, ids, members)
     out = [u for u in dict.fromkeys(str(i) for i in ids) if u in members]
     if not out:
         return "뺄 사람이 없어요. 이 스레드 멤버가 아니거나 고르지 않았어요."
