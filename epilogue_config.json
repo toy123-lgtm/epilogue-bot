@@ -142,7 +142,9 @@
     "forum_channel_ids": [
       "1574011858736779285"
     ],
-    "record_channel_id": "1565357613644914830"
+    "record_channel_id": "1565357613644914830",
+    "private_channel_id": "1583797274033524868",
+    "private_ping": true
   },
   "confess": {
     "enabled": true,
