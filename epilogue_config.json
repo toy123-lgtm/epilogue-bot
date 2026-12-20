@@ -139,9 +139,7 @@
     ]
   },
   "group": {
-    "forum_channel_ids": [
-      "1584219445126103153"
-    ],
+    "forum_channel_ids": [],
     "record_channel_id": "1565357613644914830",
     "private_channel_id": "1583797274033524868",
     "private_ping": true
