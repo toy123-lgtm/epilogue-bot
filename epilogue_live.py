@@ -803,10 +803,8 @@ class RoomNameModal(discord.ui.Modal, title="방 이름 바꾸기"):
     name = discord.ui.TextInput(label="새 이름", placeholder="예: 토요일 자쿰 파티", max_length=90)
 
     async def on_submit(self, inter):
-        await inter.response.defer(ephemeral=True, thinking=True)
-        note = await work(cool.rename_room, CFG, str(inter.channel_id), str(inter.user.id), roles_of(inter),
-                          str(self.name.value), str(client.user.id))
-        await inter.followup.send(note, ephemeral=True, allowed_mentions=NONE)
+        await reply(inter, cool.rename_room, CFG, str(inter.channel_id), str(inter.user.id), roles_of(inter),
+                    str(self.name.value), str(client.user.id))
 
 
 async def on_thread_tool(inter, cid):
