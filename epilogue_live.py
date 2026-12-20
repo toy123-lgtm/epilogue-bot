@@ -470,6 +470,13 @@ class DrawFormModal(discord.ui.Modal, title="아이템 추첨"):
     names = discord.ui.TextInput(label="대상 이름 (띄어쓰기로 구분)", placeholder="예: 웅식 추링 토벤  (이름 일부만 써도 돼요)",
                                  style=discord.TextStyle.paragraph, max_length=500)
 
+    def __init__(self, item=None, count=None):
+        super().__init__()
+        if item:
+            self.item.default = item[:60]
+        if count and count != 1:
+            self.count.default = str(count)
+
     async def on_submit(self, inter):
         await inter.response.defer(ephemeral=True, thinking=True)  # 멤버 조회 전에 3초 제한 피하기
         try:
@@ -508,11 +515,8 @@ dist_ui.FETCH = fetch_all_members  # 분배표 화면의 이름 찾기
                        역할="비우면 사람 선택 메뉴가 떠요. 역할을 고르면 그 역할 전체 중에서 바로 뽑아요 (예: 길드원)")
 async def cmd_draw(inter: discord.Interaction, 아이템: str | None = None, 인원: app_commands.Range[int, 1, 50] = 1,
                    역할: discord.Role | None = None):
-    if not 역할 and not 아이템:  # 팝업 하나로: 아이템·인원·대상 이름을 한 번에
-        return await inter.response.send_modal(DrawFormModal())
-    if not 역할:  # 사람 선택 메뉴 (아이템을 적었으면 고르면 바로 추첨, 아니면 아이템 입력창)
-        return await inter.response.send_message("추첨 대상을 골라 주세요. 고르면 " + ("바로 추첨해요." if 아이템 else "아이템 입력창이 열려요."),
-                                                 view=DrawPickView(아이템, 인원), ephemeral=True)
+    if not 역할:  # 팝업 하나로: 아이템·인원·대상 이름 (사람 선택 메뉴는 한글 검색 시 글자가 잘려서 안 씀)
+        return await inter.response.send_modal(DrawFormModal(아이템, 인원))
     if not 아이템:
         return await inter.response.send_message("역할로 뽑을 땐 아이템 칸에 추첨할 아이템을 적어 주세요.", ephemeral=True)
     await inter.response.defer(ephemeral=True, thinking=True)  # 멤버 조회가 느려도 3초 제한에 안 걸리게 먼저 응답
