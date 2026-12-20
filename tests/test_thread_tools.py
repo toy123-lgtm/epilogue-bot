@@ -156,3 +156,82 @@ class ButtonsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConfirmTest(unittest.TestCase):
+    """[✅ 이 멤버로 확정]: 운영진만, 시트 replace 반영, 멘션은 새로 확정된 사람만 1번."""
+    CFG = {"staff_role_ids": ["staff"], "guild_id": "G", "group": {"forum_channel_ids": ["77"]}}
+
+    def run_confirm(self, members, st, res=None, roles=("staff",), by="1"):
+        sent, posts = [], []
+
+        def sheet(url, label, names, mode=None):
+            sent.append((label, names, mode))
+            return res or {"status": "ok", "round": 7, "replaced": True, "matched": names}
+        ps = [mock.patch.object(bot, "env_url", lambda n: "https://x"), mock.patch.object(bot, "DRY", False),
+              mock.patch.object(bot, "att_names", lambda cfg, ids: ([f"n{u}" for u in ids if u != "9"], 1 if "9" in ids else 0)),
+              mock.patch.object(bot, "sheet_post", sheet), mock.patch.object(bot, "notify", lambda *a: None),
+              mock.patch.object(bot, "load_state", lambda: st), mock.patch.object(bot, "save_state", lambda s: None),
+              mock.patch.object(bot, "thread_call", lambda tid, m, p, b=None, **k: posts.append(b)),
+              mock.patch.object(cool, "thread_member_ids", lambda cfg, tid, me=None: list(members))]
+        for p in ps:
+            p.start()
+        try:
+            note = cool.tt_confirm(self.CFG, "T", by, list(roles), "12/20(일)", ME)
+        finally:
+            for p in ps:
+                p.stop()
+        return note, sent, posts
+
+    def test_staff_only(self):
+        note, sent, _ = self.run_confirm(["1", "2"], {}, roles=())
+        self.assertIn("운영진만", note)
+        self.assertEqual(sent, [])
+
+    def test_replace_and_ping_new_only(self):
+        st = {}
+        note, sent, posts = self.run_confirm(["1", "2", "3", "9"], st)
+        self.assertEqual(sent, [("12/20(일)", ["n1", "n2", "n3"], "replace")])  # 손님(9) 제외
+        self.assertEqual(posts[0]["allowed_mentions"], {"parse": [], "users": ["2", "3", "9"]})  # 누른 사람 빼고
+        self.assertIn("손님·용병 1명 제외", note)
+        # 멤버를 바꿔 다시 확정: 시트는 다시 맞추고, 멘션은 새로 들어온 4만
+        note, sent, posts = self.run_confirm(["1", "2", "4"], st)
+        self.assertEqual(sent[0][1], ["n1", "n2", "n4"])
+        self.assertEqual(posts[0]["allowed_mentions"]["users"], ["4"])
+        # 바뀐 사람이 없으면 멘션 없음
+        note, _, posts = self.run_confirm(["1", "2", "4"], st)
+        self.assertEqual(posts, [])
+        self.assertIn("멘션은 안 보냈어요", note)
+
+    def test_old_sheet_script(self):
+        note, _, posts = self.run_confirm(["1", "2"], {}, res={"status": "exists", "round": 7})
+        self.assertIn("옛 버전", note)
+        self.assertEqual(posts, [])
+
+    def test_labels_and_panel(self):
+        labs = cool.confirm_labels(now=1797000000000)  # 2026-12-12 (토) 무렵 KST
+        self.assertEqual(len(labs), 3)
+        self.assertRegex(labs[1], r"^\d\d/\d\d\([월화수목금토일]\)$")
+        ids = [c["custom_id"] for c in cool.tt_panel({})["components"][0]["components"]]
+        self.assertEqual(ids[-1], "tt:ok")
+        off = cool.tt_panel({"attendance": {"confirm_button": False}})["components"][0]["components"]
+        self.assertNotIn("tt:ok", [c["custom_id"] for c in off])
+
+    def test_refresh_old_panels(self):
+        old = {"id": "m", "author": {"id": ME},
+               "components": [{"components": [{"custom_id": c} for c in ("tt:tag", "tt:add", "tt:del", "tt:dist")]}]}
+        calls = []
+
+        def api(method, path, body=None, **kw):
+            calls.append((method, path))
+            if path.endswith("/threads/active"):
+                return {"threads": [{"id": "T", "parent_id": "300"}, {"id": "U", "parent_id": "1"}]}
+            if path.endswith("/pins"):
+                return [old]
+            return {}
+        cfg = {"guild_id": "G", "thread_tools": {"panel_parent_ids": ["300"]}}
+        with mock.patch.object(bot, "api", api), mock.patch.object(bot, "DRY", False), \
+                mock.patch.object(bot, "log", lambda *a: None):
+            self.assertEqual(cool.tt_refresh_panels(cfg, ME), 1)
+        self.assertIn(("PATCH", "/channels/T/messages/m"), calls)
+        self.assertNotIn(("GET", "/channels/U/pins"), calls)

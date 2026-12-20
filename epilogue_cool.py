@@ -1457,7 +1457,7 @@ def group_private(cfg, src, by, me=None):
     tid = str(th["id"])
     priv[src] = tid
     bot.save_state(st)
-    body = dict(tt_panel(), content=f"-# 🧵 <#{src}> 글에서 연 비공개 대화예요. 아래 버튼으로 멤버를 부르거나 더할 수 있어요.")
+    body = dict(tt_panel(cfg), content=f"-# 🧵 <#{src}> 글에서 연 비공개 대화예요. 아래 버튼으로 멤버를 부르거나 더할 수 있어요.")
     tt_post_panel(cfg, tid, body)  # 아직 아무도 없을 때 올려서 버튼·고정 알림이 안 감
     ok, bad = quiet_add(tid, ids)
     ping(cfg, tid, by, [u for u in ok if u != by])
@@ -1499,17 +1499,123 @@ def tt_buttons():
             {"type": 2, "style": 1, "custom_id": "tt:dist", "label": "분배표 만들기", "emoji": {"name": "🧮"}}]
 
 
-def tt_panel():
-    """버튼만 달린 짧은 안내 (봇이 만들지 않은 비공개 스레드용)."""
+def tt_panel(cfg=None):
+    """버튼만 달린 짧은 안내 (비공개 대화 스레드용). 출석 확정 버튼은 attendance.confirm_button(기본 켬)."""
+    row = tt_buttons() + ([OK_BUTTON] if confirm_on(cfg) else [])
     return {"content": "-# 🧵 이 대화용 버튼이에요.", "flags": SILENT,
-            "components": [{"type": 1, "components": tt_buttons()}], "allowed_mentions": {"parse": []}}
+            "components": [{"type": 1, "components": row}], "allowed_mentions": {"parse": []}}
+
+
+# ---------- ✅ 이 멤버로 확정: 출석 시트 그 날짜 회차를 스레드 멤버로 덮어쓰기 + 멘션 1번 ----------
+
+OK_BUTTON = {"type": 2, "style": 3, "custom_id": "tt:ok", "label": "이 멤버로 확정", "emoji": {"name": "✅"}}
+
+
+def confirm_on(cfg):
+    return bool(((cfg or {}).get("attendance") or {}).get("confirm_button", True))
+
+
+def confirm_labels(now=None):
+    """확정할 날짜 후보: 어제·오늘·내일 (KST). 시트 2행과 같은 'MM/DD(요일)' 형식."""
+    n = kst(now or now_ms())
+    out = []
+    for delta in (-1, 0, 1):
+        d = n + timedelta(days=delta)
+        out.append(f"{d.month:02d}/{d.day:02d}({WD[d.weekday()]})")
+    return out
+
+
+def tt_confirm(cfg, tid, uid, roles, label, me=None):
+    """[✅ 이 멤버로 확정] 날짜를 고른 뒤: 지금 스레드 멤버(손님·용병 제외)로 출석 시트 그 날짜 회차를 덮어쓰고,
+    새로 확정된 사람에게만 멘션 한 번. 다시 누르면 시트는 다시 맞추고 멘션은 새로 들어온 사람에게만. 운영진만."""
+    if not set(cfg.get("staff_role_ids") or []) & set(roles or []):
+        return "운영진만 확정할 수 있어요."
+    url = bot.env_url("SHEET_WEBHOOK")
+    if not url:
+        return "출석 시트 연결(SHEET_WEBHOOK)이 설정돼 있지 않아요."
+    ids = thread_member_ids(cfg, tid, me)
+    if not ids:
+        return "이 스레드에 멤버가 없어요."
+    names, guests = bot.att_names(cfg, ids)
+    if bot.DRY:
+        return f"(시험 모드) {label} {len(names)}명으로 확정할 거예요."
+    res = bot.sheet_post(url, label, names, mode="replace")
+    status = res.get("status")
+    if status == "exists":
+        return ("시트 스크립트가 옛 버전이라 덮어쓰지 못했어요. 출석 시트의 Apps Script를 새 버전으로 바꾸고 "
+                "배포 관리에서 새 버전으로 배포해 주세요.")
+    if status != "ok":
+        return f"출석 시트 반영 실패: {str(res.get('error', res))[:150]}"
+    st = bot.load_state()
+    conf = st.setdefault("confirm", {})
+    prev = set((conf.get(str(tid)) or {}).get(label) or [])
+    conf.setdefault(str(tid), {})[label] = ids
+    while len(conf) > 50:  # 오래된 스레드 기록 정리
+        conf.pop(next(iter(conf)))
+    bot.save_state(st)
+    new = [u for u in ids if u not in prev and u != str(uid)][:TAG_MAX]
+    if new:
+        head = (f"✅ <@{uid}>님이 {label} 인원을 확정했어요 ({len(ids)}명)" if not prev
+                else f"✅ {label} 확정 인원에 추가됐어요")
+        try:
+            bot.thread_call(tid, "POST", f"/channels/{tid}/messages", {
+                "content": head + "\n" + " ".join(f"<@{u}>" for u in new),
+                "allowed_mentions": {"parse": [], "users": new}})
+        except RuntimeError as e:
+            bot.log(f"확정 멘션 실패 ({str(e)[:80]})")
+    miss = res.get("unmatched") or []
+    verb = "다시 맞췄어요" if res.get("replaced") else "새로 체크했어요"
+    text = f"📒 출석 시트 {label} {res.get('round')}회차를 {len(res.get('matched') or [])}명으로 {verb}."
+    if guests:
+        text += f" (손님·용병 {guests}명 제외)"
+    if miss:
+        text += f"\n⚠️ 시트에 없는 이름: {', '.join(miss)} → 시트에 추가하고 체크해 주세요"
+    bot.notify(cfg, text + f" · <#{tid}> <@{uid}>")
+    return text + (f"\n멘션 {len(new)}명" if new else "\n새로 부를 사람이 없어 멘션은 안 보냈어요.")
+
+
+def tt_refresh_panels(cfg, me):
+    """반영 때 1번: 비공개 대화 채널의 열린 스레드에 고정된 봇 버튼 메시지를 지금 버튼 줄로 바꿈
+    (확정 버튼처럼 새 버튼이 생겨도 기존 스레드에 붙게). 바꾼 개수."""
+    parents = tt_conf(cfg)["parent_ids"]
+    if bot.DRY or not parents or not cfg.get("guild_id"):
+        return 0
+    try:
+        rows = (bot.api("GET", f"/guilds/{cfg['guild_id']}/threads/active") or {}).get("threads") or []
+    except RuntimeError as e:
+        bot.log(f"열린 스레드 목록 실패 ({str(e)[:80]})")
+        return 0
+    want = tt_panel(cfg)["components"]
+    ids_want = [c["custom_id"] for c in want[0]["components"]]
+    n = 0
+    for t in rows:
+        if str(t.get("parent_id")) not in parents:
+            continue
+        try:
+            pins = bot.api("GET", f"/channels/{t['id']}/pins") or []
+        except RuntimeError:
+            continue
+        if isinstance(pins, dict):
+            pins = [x.get("message", x) for x in pins.get("items") or []]
+        for m in pins:
+            comps = [c.get("custom_id") for r in m.get("components") or [] for c in r.get("components") or []]
+            if str((m.get("author") or {}).get("id")) != str(me) or "tt:tag" not in comps or comps == ids_want:
+                continue
+            try:
+                bot.api("PATCH", f"/channels/{t['id']}/messages/{m['id']}", {"components": want})
+                n += 1
+            except RuntimeError as e:
+                bot.log(f"버튼 갱신 실패 ({str(e)[:80]})")
+    if n:
+        bot.log(f"비공개 대화 버튼 갱신: {n}개")
+    return n
 
 
 def tt_post_panel(cfg, tid, body=None):
     """버튼 메시지를 알림 없이 올리고 고정함(대화가 몰려도 위에 남도록). 고정 안내 시스템 메시지는 지움.
     고정 실패는 버튼 게시에 영향 없음."""
     try:
-        msg = bot.thread_call(tid, "POST", f"/channels/{tid}/messages", body or tt_panel())
+        msg = bot.thread_call(tid, "POST", f"/channels/{tid}/messages", body or tt_panel(cfg))
     except RuntimeError as e:
         bot.log(f"스레드 버튼 달기 실패 ({str(e)[:100]})")
         return False
