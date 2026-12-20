@@ -727,7 +727,8 @@ async def on_group_button(inter, cid):
         src = None
         parent = str(getattr(inter.channel, "parent_id", "") or "")
         rooms = (cool.tt_conf(CFG)["parent_ids"] | {cool.private_channel(CFG) or ""}) - {""}
-        room_parent = parent if parent in rooms else None  # 비공개 대화방: 카드를 이 방에 (방 하나로 합침)
+        # 비공개 대화방: 카드를 이 방에 (방 하나로 합침). 파티 스레드는 제외 (파티-공지 아래 스레드라 부모만 보면 헷갈림)
+        room_parent = parent if parent in rooms and not await work(cool._party_of, str(inter.channel_id)) else None
         if not room_parent and rec and parent in cool.group_forums(CFG):
             ch = rec  # 포럼 글 안에서는 스레드를 또 만들 수 없어서 파티-공지 채널에 기록
             src = str(inter.channel_id)  # 분배가 끝나면 이 글도 같이 보관
@@ -818,6 +819,12 @@ async def on_thread_tool(inter, cid):
         return await inter.response.send_modal(RoomNameModal())
     if cid == "tt:close":  # [📁 닫기]: 접기만 (다시 쓰면 열림)
         await inter.response.defer(ephemeral=True, thinking=True)
+        try:  # '닫을까요?' 글이면 먼저 지움 (닫힌 스레드에 버튼이 남지 않게)
+            if inter.message and any(getattr(c, "custom_id", "") == "tt:keep" for r in inter.message.components
+                                     for c in getattr(r, "children", [])):
+                await inter.message.delete()
+        except discord.HTTPException:
+            pass
         note = await work(cool.close_room, CFG, tid, uid, roles_of(inter), me)
         return await inter.followup.send(note, ephemeral=True)
     if cid == "tt:keep":  # 닫자는 글의 [계속 쓰기]
@@ -827,7 +834,7 @@ async def on_thread_tool(inter, cid):
             await inter.message.delete()
         except discord.HTTPException:
             pass
-        return await inter.followup.send("계속 쓸게요. 일주일 뒤에 다시 물어볼게요.", ephemeral=True)
+        return await inter.followup.send("계속 쓸게요. 기록이 남아 있으면 일주일 뒤에 다시 물어볼게요.", ephemeral=True)
     if cid == "tt:drop":  # [🗑️ 방 삭제]: 권한 확인 후 한 번 더 묻기
         await inter.response.defer(ephemeral=True, thinking=True)
         ok, why = await work(cool.drop_check, CFG, tid, uid, roles_of(inter), me)

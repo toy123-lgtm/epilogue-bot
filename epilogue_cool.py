@@ -503,7 +503,7 @@ def migrate_private(cfg):
 def party_thread(cfg, key, at, members, ch):
     """파티원만 보이는 비공개 스레드를 만듦. 실패하면(권한 없음 등) None → 채널에 공개 카드.
     사람은 여기서 넣지 않음: 카드를 먼저 올린 뒤 quiet_add로 넣어야 알림이 안 감.
-    3일 동안 조용하면 자동 보관(목록에서 숨음). 알림·카드 수정 때는 보관을 풀고 씀."""
+    7일 동안 조용하면 자동 보관(목록에서 숨음). 알림·카드 수정 때는 보관을 풀고 씀."""
     try:
         th = bot.api("POST", f"/channels/{ch}/threads", {
             "name": f"{label(cfg, key)} {when(at)} 파티"[:100], "type": 12,
@@ -1246,7 +1246,7 @@ def due(cfg, now=None):
     now = now or now_ms()
     st, r = _st()
     sent = 0
-    changed = bool(close_prompts(cfg, st, r, now))
+    changed = close_prompts(cfg, st, r, now)
     for pid, p in list(r["parties"].items()):
         t = next_at(cfg, p)
         if now - t > 2 * DAY:  # 지난 기록 정리
@@ -1696,17 +1696,27 @@ def rename_room(cfg, tid, uid, roles, name, me=None):
     return f"이름을 **{name[:100]}**(으)로 바꿨어요."
 
 
+def thread_place_ok(cfg, tid):
+    """비공개 대화방·파티 스레드(비공개 대화 채널·파티-공지 아래 스레드)인지. (스레드 정보, 안 되면 None)"""
+    try:
+        th = bot.api("GET", f"/channels/{tid}") or {}
+    except RuntimeError:
+        return None
+    parents = tt_conf(cfg)["parent_ids"] | {private_channel(cfg) or "", str(cfg.get("group", {}).get("record_channel_id") or "")}
+    if str(th.get("parent_id")) not in parents - {""} or th.get("type") not in (11, 12):
+        return None
+    return th
+
+
 def close_room(cfg, tid, uid, roles, me=None):
-    """[📁 닫기]: 스레드를 접음(지우지 않음, 누가 글을 쓰면 다시 열림). 대화방은 만든 사람·운영진, 파티 스레드는 파티원·운영진."""
+    """[📁 닫기]: 스레드를 접음(지우지 않음, 누가 글을 쓰면 다시 열림). 닫기는 되돌릴 수 있어서
+    그 스레드 멤버(파티원·방 사람들)와 운영진이면 누구나. 반환: 안내."""
+    if not thread_place_ok(cfg, tid):
+        return "파티 스레드나 비공개 대화방에서만 닫을 수 있어요."
+    staff = bool(set(cfg.get("staff_role_ids") or []) & set(roles or []))
     p = _party_of(tid)
-    if p:
-        staff = bool(set(cfg.get("staff_role_ids") or []) & set(roles or []))
-        if not (staff or in_party(p, uid)):
-            return "이 파티원이나 운영진만 닫을 수 있어요."
-    else:
-        ok, why = drop_check(cfg, tid, uid, roles, me)
-        if not ok:
-            return why.replace("지울 수", "닫을 수")
+    if not (staff or (p and in_party(p, uid)) or str(uid) in thread_member_ids(cfg, tid, me)):
+        return "이 스레드 멤버나 운영진만 닫을 수 있어요."
     try:
         bot.api("PATCH", f"/channels/{tid}", {"archived": True})
     except RuntimeError as e:
@@ -1719,43 +1729,42 @@ ASK_EVERY = 7 * DAY
 
 
 def ask_keep(cfg, tid, now=None):
-    """[계속 쓰기]: 닫자는 글을 지우고, 이 스레드의 다음 질문은 7일 뒤로."""
+    """[계속 쓰기]: 이 스레드의 다음 질문은 7일 뒤로 (기록이 남아 있는 동안만 다시 물음)."""
     now = now or now_ms()
-    st, r = _st()
-    for q in r["parties"].values():
-        if q.get("ch") == str(tid) and q.get("parent"):
-            q["ask_at"] = now + ASK_EVERY
-            q["asked"] = False
+    st = bot.load_state()
+    st.setdefault("group", {}).setdefault("ask", {})[str(tid)] = now + ASK_EVERY
     bot.save_state(st)
 
 
 def close_prompts(cfg, st, r, now):
-    """분배가 끝나고 hours(기본 24)시간이 지난 파티 스레드·대화방에 '닫을까요?'를 조용히 1번 올림.
-    config distribute.ask_close_hours (0=끔). 닫기는 사람이 누를 때만. 올린 개수."""
+    """분배가 끝나고 hours(기본 24)시간이 지난 파티 스레드·대화방에 '닫을까요?'를 조용히 스레드당 1번 올림.
+    config distribute.ask_close_hours (0=끔). 닫기는 사람이 누를 때만. 상태를 바꿨으면 True."""
     hours = float((cfg.get("distribute") or {}).get("ask_close_hours", 24))
     if not hours or bot.DRY:
-        return 0
+        return False
     recs = (st.get("dist") or {}).get("threads") or {}
-    n = 0
+    asks = st.setdefault("group", {}).setdefault("ask", {})
+    changed = False
     for pid, p in r["parties"].items():
+        ch = str(p.get("ch") or "")
         rec = recs.get(str(p.get("post") or ""))
-        if not (p.get("parent") and p.get("ch") and rec and rec.get("complete") and rec.get("done_at")):
+        if not (p.get("parent") and ch and rec and rec.get("complete") and rec.get("done_at")):
             continue
-        if now - rec["done_at"] < hours * H or now < p.get("ask_at", 0) or p.get("asked"):
-            continue
-        p["asked"] = True
+        if now - rec["done_at"] < hours * H or now < asks.get(ch, 0):
+            continue  # 아직이거나, 이미 물었거나(스레드당 1번), 계속 쓰기로 미룸
         body = {"content": "📁 분배가 끝났어요. 이 스레드를 닫을까요? (닫아도 글을 쓰면 다시 열려요)", "flags": SILENT,
                 "allowed_mentions": {"parse": []},
                 "components": [{"type": 1, "components": [
                     {"type": 2, "style": 1, "custom_id": "tt:close", "label": "닫기", "emoji": {"name": "📁"}},
                     {"type": 2, "style": 2, "custom_id": "tt:keep", "label": "계속 쓰기"}]}]}
         try:
-            msg = bot.thread_call(p["ch"], "POST", f"/channels/{p['ch']}/messages", body)
-            p["ask_msg"] = (msg or {}).get("id")
-            n += 1
+            bot.thread_call(ch, "POST", f"/channels/{ch}/messages", body)
+            asks[ch] = 10 ** 15  # 물었음 (계속 쓰기를 누르면 7일 뒤로 바뀜)
         except RuntimeError as e:
             bot.log(f"닫기 질문 실패 ({str(e)[:80]})")
-    return n
+            asks[ch] = now + H  # 실패하면 1시간 뒤 다시
+        changed = True
+    return changed
 
 
 def drop_room(cfg, tid, uid, roles, me=None):

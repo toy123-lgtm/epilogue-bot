@@ -494,7 +494,7 @@ class RoomMergeTest(unittest.TestCase):
 
 
 class ClosePromptTest(unittest.TestCase):
-    """[📁 닫기]와 '닫을까요?' 질문: 사람이 눌러야 접고, 분배 끝난 뒤 1번만 묻고, 계속 쓰기는 7일 뒤로."""
+    """[📁 닫기]와 '닫을까요?' 질문: 스레드 멤버·운영진이 눌러야 접고, 분배 끝난 뒤 스레드당 1번만 묻고, 계속 쓰기는 7일 뒤로."""
     CFG = dict(CFG, thread_tools={"panel_parent_ids": ["300"]}, staff_role_ids=["S"])
 
     def state(self, done_at, **extra):
@@ -504,18 +504,20 @@ class ClosePromptTest(unittest.TestCase):
         return {"raid": {"parties": {"p1": p}, "seq": 1},
                 "dist": {"threads": {"D": {"complete": True, "done_at": done_at}}}}
 
-    def run_due(self, st, now):
+    def run_due(self, st, now, fail=False):
         posts = []
 
         def api(method, path, body=None, **kw):
             if method == "POST":
+                if fail:
+                    raise RuntimeError("POST -> 403")
                 posts.append((path, body))
                 return {"id": "Q1"}
             return {}
         with mock.patch.object(bot, "api", api), mock.patch.object(bot, "thread_call", lambda tid, *a, **k: api(*a)), \
                 mock.patch.object(bot, "DRY", False), mock.patch.object(bot, "log", lambda *a: None), \
                 mock.patch.object(bot, "load_state", lambda: st), mock.patch.object(bot, "save_state", lambda s: None):
-            cool.close_prompts(self.CFG, st, st["raid"], now)
+            self.changed = cool.close_prompts(self.CFG, st, st["raid"], now)
             return posts
 
     def test_prompt_once_after_24h(self):
@@ -527,14 +529,26 @@ class ClosePromptTest(unittest.TestCase):
         self.assertEqual(posts[0][0], "/channels/T/messages")
         self.assertEqual(posts[0][1]["flags"], cool.SILENT)
         self.assertEqual([c["custom_id"] for c in posts[0][1]["components"][0]["components"]], ["tt:close", "tt:keep"])
+        self.assertTrue(self.changed)
         self.assertEqual(self.run_due(st, 2 * day), [])  # 1번만
 
+    def test_once_per_thread_even_with_two_records(self):
+        st = self.state(done_at=1)
+        st["raid"]["parties"]["p2"] = dict(st["raid"]["parties"]["p1"])
+        self.assertEqual(len(self.run_due(st, 2 * cool.DAY)), 1)
+
+    def test_failed_post_retries_in_an_hour_not_forever(self):
+        st = self.state(done_at=1)
+        self.assertEqual(self.run_due(st, 2 * cool.DAY, fail=True), [])
+        self.assertTrue(self.changed)  # 상태 저장됨
+        self.assertEqual(self.run_due(st, 2 * cool.DAY + 30 * 60000), [])  # 1시간 전엔 다시 안 함
+        self.assertEqual(len(self.run_due(st, 2 * cool.DAY + 2 * cool.H)), 1)
+
     def test_keep_delays_seven_days(self):
-        st = self.state(done_at=1, asked=True)
+        st = self.state(done_at=1)
         with mock.patch.object(bot, "load_state", lambda: st), mock.patch.object(bot, "save_state", lambda s: None):
             cool.ask_keep(self.CFG, "T", now=1000)
-        self.assertEqual(st["raid"]["parties"]["p1"]["ask_at"], 1000 + cool.ASK_EVERY)
-        self.assertFalse(st["raid"]["parties"]["p1"]["asked"])  # 7일 뒤 다시 물을 수 있게
+        self.assertEqual(st["group"]["ask"]["T"], 1000 + cool.ASK_EVERY)
         self.assertEqual(self.run_due(st, 3 * cool.DAY), [])  # 7일 전엔 안 물음
         self.assertEqual(len(self.run_due(st, 9 * cool.DAY)), 1)
 
@@ -543,34 +557,38 @@ class ClosePromptTest(unittest.TestCase):
         st["dist"]["threads"]["D"]["complete"] = False
         self.assertEqual(self.run_due(st, 5 * cool.DAY), [])
 
-    def test_close_permissions(self):
+    def close_with(self, st, members, uid, roles, parent="300", ptype=12):
         calls = []
 
         def api(method, path, body=None, **kw):
             calls.append((method, path, body))
+            if method == "GET" and path.endswith("/thread-members"):
+                return [{"user_id": m} for m in members]
             if method == "GET":
-                return {"id": "T", "parent_id": "300", "type": 12}
+                return {"id": "T", "parent_id": parent, "type": ptype}
             return {}
+        with mock.patch.object(bot, "api", api), mock.patch.object(bot, "DRY", False), \
+                mock.patch.object(bot, "log", lambda *a: None), mock.patch.object(bot, "load_state", lambda: st):
+            return cool.close_room(self.CFG, "T", uid, roles, "999"), calls
+
+    def test_close_members_and_staff_only(self):
         st = self.state(done_at=1)
-        with mock.patch.object(bot, "api", api), mock.patch.object(bot, "DRY", False), \
-                mock.patch.object(bot, "log", lambda *a: None), mock.patch.object(bot, "load_state", lambda: st):
-            self.assertIn("파티원이나 운영진", cool.close_room(self.CFG, "T", "9", [], "999"))
-            self.assertNotIn(("PATCH", "/channels/T", {"archived": True}), calls)
-            self.assertIn("닫았어요", cool.close_room(self.CFG, "T", "1", [], "999"))
-            self.assertIn("닫았어요", cool.close_room(self.CFG, "T", "9", ["S"], "999"))
-        self.assertIn(("PATCH", "/channels/T", {"archived": True}), calls)
+        res, calls = self.close_with(st, ["1", "2"], "9", [])
+        self.assertIn("멤버나 운영진", res)
+        self.assertNotIn(("PATCH", "/channels/T", {"archived": True}), calls)
+        for uid, roles in (("1", []), ("2", []), ("9", ["S"])):
+            res, calls = self.close_with(st, ["1", "2"], uid, roles)
+            self.assertIn("닫았어요", res)
+            self.assertIn(("PATCH", "/channels/T", {"archived": True}), calls)
 
-    def test_close_room_creator_only(self):
-        st = {"group": {"rooms": {"R": "4"}}}
-        calls = []
+    def test_close_works_after_record_pruned(self):  # 기록이 정리돼도 스레드 멤버면 닫을 수 있음
+        res, _ = self.close_with({"raid": {"parties": {}}}, ["5"], "5", [])
+        self.assertIn("닫았어요", res)
 
-        def api(method, path, body=None, **kw):
-            calls.append((method, path, body))
-            return {"id": "R", "parent_id": "300", "type": 12} if method == "GET" else {}
-        with mock.patch.object(bot, "api", api), mock.patch.object(bot, "DRY", False), \
-                mock.patch.object(bot, "log", lambda *a: None), mock.patch.object(bot, "load_state", lambda: st):
-            self.assertIn("만든 사람", cool.close_room(self.CFG, "R", "5", [], "999"))
-            self.assertIn("닫았어요", cool.close_room(self.CFG, "R", "4", [], "999"))
+    def test_close_only_known_places(self):
+        res, calls = self.close_with({}, ["5"], "5", ["S"], parent="555")
+        self.assertIn("에서만 닫을", res)
+        self.assertNotIn(("PATCH", "/channels/T", {"archived": True}), calls)
 
     def test_party_card_has_close_and_tag(self):
         with mock.patch.object(cool, "next_at", lambda cfg, p: 0), mock.patch.object(cool, "label", lambda c, k: k), \
