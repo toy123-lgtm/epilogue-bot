@@ -1194,6 +1194,7 @@ async def on_ready():
     if not PANELS_DONE:  # 반영 때 1번: 기존 비공개 대화의 버튼 줄을 새 버튼으로
         PANELS_DONE = True
         await bg(cool.tt_refresh_panels, CFG, str(client.user.id))
+        await bg(cool.refresh_cards, CFG)  # 이미 올라간 파티 카드에도 새 버튼(📣·📁)
         await bg(cool.pv_ensure_panel, CFG, str(client.user.id))  # 비공개 대화 채널의 [🔒 비공개 그룹방 만들기] (있으면 재사용)
 
 

@@ -628,3 +628,27 @@ class ClosePromptTest(unittest.TestCase):
             ids = [c["custom_id"] for r in cool.card({}, "p1", p)["components"] for c in r["components"]]
         self.assertIn("tt:close", ids)
         self.assertIn("tt:tag", ids)
+
+
+class RefreshCardsTest(unittest.TestCase):
+    def test_old_cards_get_new_buttons_and_archived_skipped(self):
+        calls = []
+
+        def api(method, path, body=None, **kw):
+            calls.append((method, path, body))
+            if path.endswith("/messages/m2"):
+                raise RuntimeError("PATCH -> 400 50083 archived")
+            return {}
+        st = {"raid": {"seq": 2, "parties": {
+            "p1": {"raid": "zakum", "at": 0, "members": ["1"], "by": "1", "ch": "T1", "parent": "55", "msg": "m1"},
+            "p2": {"raid": "zakum", "at": 0, "members": ["1"], "by": "1", "ch": "T2", "parent": "55", "msg": "m2"},
+            "p3": {"raid": "zakum", "at": 0, "members": ["1"], "by": "1", "ch": "T3", "parent": "55"}}}}
+        with mock.patch.object(bot, "api", api), mock.patch.object(bot, "DRY", False), \
+                mock.patch.object(bot, "log", lambda *a: None), mock.patch.object(bot, "load_state", lambda: st), \
+                mock.patch.object(cool, "next_at", lambda cfg, p: 0), mock.patch.object(cool, "label", lambda c, k: k), \
+                mock.patch.object(cool, "_who", lambda *a, **k: ""):
+            self.assertEqual(cool.refresh_cards({}), 1)
+        body = calls[0][2]
+        ids = [c["custom_id"] for r in body["components"] for c in r["components"]]
+        self.assertIn("tt:tag", ids)
+        self.assertEqual(set(body), {"components"})  # 내용·멘션은 안 건드림

@@ -613,6 +613,27 @@ def _edit_card(cfg, pid, p):
             bot.log(f"카드 수정 실패 ({str(e)[:80]})")
 
 
+def refresh_cards(cfg):
+    """반영 때 1번: 이미 올라간 파티 카드의 버튼 줄을 지금 버튼(📣 멤버 전체 태그·📁 닫기 등)으로 맞춤.
+    닫힌(보관된) 스레드는 다시 열지 않고 건너뜀 — 누가 글을 쓰면 열리고 그때 알림·수정으로 갱신됨. 바꾼 개수."""
+    if bot.DRY:
+        return 0
+    _, r = _st()
+    n = 0
+    for pid, p in list(r["parties"].items()):
+        if not p.get("msg") or not p.get("ch"):
+            continue
+        try:
+            bot.api("PATCH", f"/channels/{p['ch']}/messages/{p['msg']}", {"components": card(cfg, pid, p)["components"]})
+            n += 1
+        except RuntimeError as e:
+            if "50083" not in str(e):
+                bot.log(f"카드 버튼 갱신 실패 ({str(e)[:80]})")
+    if n:
+        bot.log(f"파티 카드 버튼 갱신: {n}개")
+    return n
+
+
 def subscribe(cfg, pid, uid, on=True):
     st, r = _st()
     p = r["parties"].get(pid)
