@@ -243,7 +243,7 @@ class PickView(discord.ui.View):
 
     def __init__(self, key):
         super().__init__(timeout=None)
-        sel = discord.ui.UserSelect(placeholder="같이 입장한 사람 고르기 (나는 자동 포함)", min_values=1, max_values=24,
+        sel = discord.ui.UserSelect(placeholder="같이 입장한 사람 고르기", min_values=1, max_values=24,
                                     custom_id=f"raid:who:{key}")
         btn = discord.ui.Button(label="나 혼자 기록", style=discord.ButtonStyle.secondary, row=1,
                                 custom_id=f"raid:solo:{key}")
@@ -276,7 +276,7 @@ def pick_view(token):
     st = PICKS[token]
     v = discord.ui.View(timeout=None)
     defaults = [discord.Object(id=int(u)) for u in st["ids"][:24]]
-    v.add_item(discord.ui.UserSelect(placeholder="빼거나 더할 사람 고르기 (나는 자동 포함)", min_values=0, max_values=24,
+    v.add_item(discord.ui.UserSelect(placeholder="빼거나 더할 사람 고르기", min_values=0, max_values=24,
                                      default_values=defaults, custom_id=f"gp:sel:{token}"))
     if st["mode"] == "rec" and st["raid"]:
         v.add_item(discord.ui.Button(label="이대로 기록", emoji="✅", style=discord.ButtonStyle.success, row=1,
@@ -296,7 +296,7 @@ def pick_view(token):
 def pick_text(token, head):
     ids = PICKS[token]["ids"]
     who = " ".join(f"<@{u}>" for u in ids) if ids else "(후보가 없어요. 아래에서 골라 주세요)"
-    return f"{head}\n후보 {len(ids)}명: {who}\n-# 빠질 사람은 아래에서 빼고, 맞으면 바로 버튼을 눌러 주세요."
+    return f"{head}\n후보 {len(ids)}명: {who}\n-# 나는 자동 포함이에요. 빠질 사람은 아래에서 빼고, 맞으면 바로 버튼을 눌러 주세요."
 
 
 def voice_candidates(inter):
@@ -521,7 +521,7 @@ class ExtraPickView(discord.ui.View):
 
     def __init__(self, key):
         super().__init__(timeout=None)
-        sel = discord.ui.UserSelect(placeholder="분배금 받을 사람 고르기 (나는 자동으로 빠져요)", min_values=1, max_values=25,
+        sel = discord.ui.UserSelect(placeholder="받을 사람 고르기", min_values=1, max_values=25,
                                     custom_id=f"xdist:who:{key}")
         sel.callback = self.noop
         self.add_item(sel)
@@ -555,7 +555,7 @@ async def on_raid_button(inter, cid):
         if cool.raid(CFG, arg).get("all"):
             return await reply(inter, cool.record, CFG, arg, uid, [], ch)
         return await inter.response.send_message(
-            f"{cool.label(CFG, arg)} 같이 입장한 사람을 골라 주세요. 지금 시각으로 기록되고, 카드에서 시각을 고칠 수 있어요.",
+            f"{cool.label(CFG, arg)} 같이 입장한 사람을 골라 주세요. (나는 자동 포함) 지금 시각으로 기록되고, 카드에서 시각을 고칠 수 있어요.",
             view=PickView(arg), ephemeral=True)
     if act == "who":
         ids = [str(u) for u in (inter.data or {}).get("values", [])]
