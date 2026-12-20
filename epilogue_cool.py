@@ -281,8 +281,8 @@ def card(cfg, pid, p):
             {"type": 2, "style": 2, "custom_id": f"raid:draw:{pid}", "label": "아이템 추첨", "emoji": {"name": "🎲"}},
             {"type": 2, "style": 2, "custom_id": f"raid:add:{pid}", "label": "인원 추가", "emoji": {"name": "➕"}}]})
         if p.get("parent") and not p.get("room"):  # 파티 스레드: 파티원 한 번에 부르기 (대화방엔 위 버튼 줄에 이미 있음)
-            rows[1]["components"].append({"type": 2, "style": 2, "custom_id": "tt:tag", "label": "멤버 전체 태그",
-                                          "emoji": {"name": "📣"}})
+            rows[1]["components"] += [{"type": 2, "style": 2, "custom_id": "tt:tag", "label": "멤버 전체 태그",
+                                       "emoji": {"name": "📣"}}, CLOSE]
     return {"content": body[:1990], "components": rows, "allowed_mentions": {"parse": []}}
 
 
@@ -507,7 +507,7 @@ def party_thread(cfg, key, at, members, ch):
     try:
         th = bot.api("POST", f"/channels/{ch}/threads", {
             "name": f"{label(cfg, key)} {when(at)} 파티"[:100], "type": 12,
-            "invitable": False, "auto_archive_duration": 4320})
+            "invitable": False, "auto_archive_duration": 10080})  # 주 1회 대화도 안 접히게 7일(최대)
     except RuntimeError as e:
         bot.log(f"파티 스레드 만들기 실패 → 공개 카드 ({str(e)[:100]})")
         return None
@@ -1246,7 +1246,7 @@ def due(cfg, now=None):
     now = now or now_ms()
     st, r = _st()
     sent = 0
-    changed = False
+    changed = bool(close_prompts(cfg, st, r, now))
     for pid, p in list(r["parties"].items()):
         t = next_at(cfg, p)
         if now - t > 2 * DAY:  # 지난 기록 정리
@@ -1626,13 +1626,14 @@ def tt_buttons(rec=False):
 
 DROP = {"type": 2, "style": 4, "custom_id": "tt:drop", "label": "방 삭제", "emoji": {"name": "🗑️"}}
 RENAME = {"type": 2, "style": 2, "custom_id": "tt:name", "label": "이름 바꾸기", "emoji": {"name": "✏️"}}
+CLOSE = {"type": 2, "style": 2, "custom_id": "tt:close", "label": "닫기", "emoji": {"name": "📁"}}
 
 
 def tt_panel(cfg=None):
     """버튼만 달린 짧은 안내 (비공개 대화 스레드용). 한 줄 5개 제한이라 [🗑️ 방 삭제]는 둘째 줄."""
     row = tt_buttons(rec=True)
     return {"content": "-# 🧵 이 대화용 버튼이에요.", "flags": SILENT,
-            "components": [{"type": 1, "components": row}, {"type": 1, "components": [RENAME, DROP]}],
+            "components": [{"type": 1, "components": row}, {"type": 1, "components": [RENAME, CLOSE, DROP]}],
             "allowed_mentions": {"parse": []}}
 
 
@@ -1693,6 +1694,68 @@ def rename_room(cfg, tid, uid, roles, name, me=None):
             return "이름은 10분에 두 번까지만 바꿀 수 있어요 (디스코드 제한). 잠시 뒤 다시 해 주세요."
         return "이름을 바꾸지 못했어요. 봇에 스레드 관리하기 권한이 있는지 확인해 주세요."
     return f"이름을 **{name[:100]}**(으)로 바꿨어요."
+
+
+def close_room(cfg, tid, uid, roles, me=None):
+    """[📁 닫기]: 스레드를 접음(지우지 않음, 누가 글을 쓰면 다시 열림). 대화방은 만든 사람·운영진, 파티 스레드는 파티원·운영진."""
+    p = _party_of(tid)
+    if p:
+        staff = bool(set(cfg.get("staff_role_ids") or []) & set(roles or []))
+        if not (staff or in_party(p, uid)):
+            return "이 파티원이나 운영진만 닫을 수 있어요."
+    else:
+        ok, why = drop_check(cfg, tid, uid, roles, me)
+        if not ok:
+            return why.replace("지울 수", "닫을 수")
+    try:
+        bot.api("PATCH", f"/channels/{tid}", {"archived": True})
+    except RuntimeError as e:
+        bot.log(f"스레드 닫기 실패 ({str(e)[:100]})")
+        return "스레드를 닫지 못했어요. 봇에 스레드 관리하기 권한이 있는지 확인해 주세요."
+    return "스레드를 닫았어요. 다시 이야기하려면 목록에서 열어 글을 쓰면 돼요."
+
+
+ASK_EVERY = 7 * DAY
+
+
+def ask_keep(cfg, tid, now=None):
+    """[계속 쓰기]: 닫자는 글을 지우고, 이 스레드의 다음 질문은 7일 뒤로."""
+    now = now or now_ms()
+    st, r = _st()
+    for q in r["parties"].values():
+        if q.get("ch") == str(tid) and q.get("parent"):
+            q["ask_at"] = now + ASK_EVERY
+            q["asked"] = False
+    bot.save_state(st)
+
+
+def close_prompts(cfg, st, r, now):
+    """분배가 끝나고 hours(기본 24)시간이 지난 파티 스레드·대화방에 '닫을까요?'를 조용히 1번 올림.
+    config distribute.ask_close_hours (0=끔). 닫기는 사람이 누를 때만. 올린 개수."""
+    hours = float((cfg.get("distribute") or {}).get("ask_close_hours", 24))
+    if not hours or bot.DRY:
+        return 0
+    recs = (st.get("dist") or {}).get("threads") or {}
+    n = 0
+    for pid, p in r["parties"].items():
+        rec = recs.get(str(p.get("post") or ""))
+        if not (p.get("parent") and p.get("ch") and rec and rec.get("complete") and rec.get("done_at")):
+            continue
+        if now - rec["done_at"] < hours * H or now < p.get("ask_at", 0) or p.get("asked"):
+            continue
+        p["asked"] = True
+        body = {"content": "📁 분배가 끝났어요. 이 스레드를 닫을까요? (닫아도 글을 쓰면 다시 열려요)", "flags": SILENT,
+                "allowed_mentions": {"parse": []},
+                "components": [{"type": 1, "components": [
+                    {"type": 2, "style": 1, "custom_id": "tt:close", "label": "닫기", "emoji": {"name": "📁"}},
+                    {"type": 2, "style": 2, "custom_id": "tt:keep", "label": "계속 쓰기"}]}]}
+        try:
+            msg = bot.thread_call(p["ch"], "POST", f"/channels/{p['ch']}/messages", body)
+            p["ask_msg"] = (msg or {}).get("id")
+            n += 1
+        except RuntimeError as e:
+            bot.log(f"닫기 질문 실패 ({str(e)[:80]})")
+    return n
 
 
 def drop_room(cfg, tid, uid, roles, me=None):

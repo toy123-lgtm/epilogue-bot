@@ -437,7 +437,7 @@ class DropRoomTest(unittest.TestCase):
     def test_panel_has_drop_row(self):
         comps = cool.tt_panel()["components"]
         self.assertEqual(len(comps[0]["components"]), 5)
-        self.assertEqual([c["custom_id"] for c in comps[1]["components"]], ["tt:name", "tt:drop"])
+        self.assertEqual([c["custom_id"] for c in comps[1]["components"]], ["tt:name", "tt:close", "tt:drop"])
 
     def test_rename(self):
         st = {"group": {"rooms": {"T": "4"}}}
@@ -491,3 +491,91 @@ class RoomMergeTest(unittest.TestCase):
             self.assertEqual(cool.room_owner("T"), "4")
             self.assertTrue(cool.drop_check(self.CFG, "T", "4", [], "999")[0])
             self.assertFalse(cool.drop_check(self.CFG, "T", "5", [], "999")[0])
+
+
+class ClosePromptTest(unittest.TestCase):
+    """[📁 닫기]와 '닫을까요?' 질문: 사람이 눌러야 접고, 분배 끝난 뒤 1번만 묻고, 계속 쓰기는 7일 뒤로."""
+    CFG = dict(CFG, thread_tools={"panel_parent_ids": ["300"]}, staff_role_ids=["S"])
+
+    def state(self, done_at, **extra):
+        p = {"raid": "zakum", "at": 0, "members": ["1", "2"], "by": "1", "ch": "T", "parent": "300", "post": "D",
+             "msg": "m"}
+        p.update(extra)
+        return {"raid": {"parties": {"p1": p}, "seq": 1},
+                "dist": {"threads": {"D": {"complete": True, "done_at": done_at}}}}
+
+    def run_due(self, st, now):
+        posts = []
+
+        def api(method, path, body=None, **kw):
+            if method == "POST":
+                posts.append((path, body))
+                return {"id": "Q1"}
+            return {}
+        with mock.patch.object(bot, "api", api), mock.patch.object(bot, "thread_call", lambda tid, *a, **k: api(*a)), \
+                mock.patch.object(bot, "DRY", False), mock.patch.object(bot, "log", lambda *a: None), \
+                mock.patch.object(bot, "load_state", lambda: st), mock.patch.object(bot, "save_state", lambda s: None):
+            cool.close_prompts(self.CFG, st, st["raid"], now)
+            return posts
+
+    def test_prompt_once_after_24h(self):
+        day = cool.DAY
+        st = self.state(done_at=1)
+        self.assertEqual(self.run_due(st, 23 * cool.H), [])  # 아직
+        posts = self.run_due(st, day + 2)
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0][0], "/channels/T/messages")
+        self.assertEqual(posts[0][1]["flags"], cool.SILENT)
+        self.assertEqual([c["custom_id"] for c in posts[0][1]["components"][0]["components"]], ["tt:close", "tt:keep"])
+        self.assertEqual(self.run_due(st, 2 * day), [])  # 1번만
+
+    def test_keep_delays_seven_days(self):
+        st = self.state(done_at=1, asked=True)
+        with mock.patch.object(bot, "load_state", lambda: st), mock.patch.object(bot, "save_state", lambda s: None):
+            cool.ask_keep(self.CFG, "T", now=1000)
+        self.assertEqual(st["raid"]["parties"]["p1"]["ask_at"], 1000 + cool.ASK_EVERY)
+        self.assertFalse(st["raid"]["parties"]["p1"]["asked"])  # 7일 뒤 다시 물을 수 있게
+        self.assertEqual(self.run_due(st, 3 * cool.DAY), [])  # 7일 전엔 안 물음
+        self.assertEqual(len(self.run_due(st, 9 * cool.DAY)), 1)
+
+    def test_not_complete_not_asked(self):
+        st = self.state(done_at=1)
+        st["dist"]["threads"]["D"]["complete"] = False
+        self.assertEqual(self.run_due(st, 5 * cool.DAY), [])
+
+    def test_close_permissions(self):
+        calls = []
+
+        def api(method, path, body=None, **kw):
+            calls.append((method, path, body))
+            if method == "GET":
+                return {"id": "T", "parent_id": "300", "type": 12}
+            return {}
+        st = self.state(done_at=1)
+        with mock.patch.object(bot, "api", api), mock.patch.object(bot, "DRY", False), \
+                mock.patch.object(bot, "log", lambda *a: None), mock.patch.object(bot, "load_state", lambda: st):
+            self.assertIn("파티원이나 운영진", cool.close_room(self.CFG, "T", "9", [], "999"))
+            self.assertNotIn(("PATCH", "/channels/T", {"archived": True}), calls)
+            self.assertIn("닫았어요", cool.close_room(self.CFG, "T", "1", [], "999"))
+            self.assertIn("닫았어요", cool.close_room(self.CFG, "T", "9", ["S"], "999"))
+        self.assertIn(("PATCH", "/channels/T", {"archived": True}), calls)
+
+    def test_close_room_creator_only(self):
+        st = {"group": {"rooms": {"R": "4"}}}
+        calls = []
+
+        def api(method, path, body=None, **kw):
+            calls.append((method, path, body))
+            return {"id": "R", "parent_id": "300", "type": 12} if method == "GET" else {}
+        with mock.patch.object(bot, "api", api), mock.patch.object(bot, "DRY", False), \
+                mock.patch.object(bot, "log", lambda *a: None), mock.patch.object(bot, "load_state", lambda: st):
+            self.assertIn("만든 사람", cool.close_room(self.CFG, "R", "5", [], "999"))
+            self.assertIn("닫았어요", cool.close_room(self.CFG, "R", "4", [], "999"))
+
+    def test_party_card_has_close_and_tag(self):
+        with mock.patch.object(cool, "next_at", lambda cfg, p: 0), mock.patch.object(cool, "label", lambda c, k: k), \
+                mock.patch.object(cool, "_who", lambda *a, **k: ""):
+            p = {"raid": "zakum", "at": 0, "members": ["1"], "by": "1", "ch": "9", "parent": "55"}
+            ids = [c["custom_id"] for r in cool.card({}, "p1", p)["components"] for c in r["components"]]
+        self.assertIn("tt:close", ids)
+        self.assertIn("tt:tag", ids)

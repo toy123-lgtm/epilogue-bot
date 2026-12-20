@@ -816,6 +816,18 @@ async def on_thread_tool(inter, cid):
         return await dist_ui.start(inter)
     if cid == "tt:name":  # [✏️ 이름 바꾸기]: 입력창은 바로 열고, 권한은 제출 때 확인
         return await inter.response.send_modal(RoomNameModal())
+    if cid == "tt:close":  # [📁 닫기]: 접기만 (다시 쓰면 열림)
+        await inter.response.defer(ephemeral=True, thinking=True)
+        note = await work(cool.close_room, CFG, tid, uid, roles_of(inter), me)
+        return await inter.followup.send(note, ephemeral=True)
+    if cid == "tt:keep":  # 닫자는 글의 [계속 쓰기]
+        await inter.response.defer(ephemeral=True, thinking=True)
+        await work(cool.ask_keep, CFG, tid)
+        try:
+            await inter.message.delete()
+        except discord.HTTPException:
+            pass
+        return await inter.followup.send("계속 쓸게요. 일주일 뒤에 다시 물어볼게요.", ephemeral=True)
     if cid == "tt:drop":  # [🗑️ 방 삭제]: 권한 확인 후 한 번 더 묻기
         await inter.response.defer(ephemeral=True, thinking=True)
         ok, why = await work(cool.drop_check, CFG, tid, uid, roles_of(inter), me)
