@@ -1494,6 +1494,78 @@ def pick_private(cfg, by, ids, me=None, name=None):
     return note
 
 
+PV_NEW = "pv:new"  # 비공개 대화 채널에 고정된 [🔒 비공개 그룹방 만들기]
+
+
+def pv_panel_body():
+    return {"content": "🔒 **비공개 그룹방**\n아래 버튼으로 같이 대화할 사람을 고르면, 그 사람들만 보이는 방을 만들어 드려요.\n"
+                       "-# 초대는 조용히 들어가고 알림은 한 번만 가요. 방 안에서 멤버 추가·빼기, 입장 기록, 분배표를 쓸 수 있어요.",
+            "flags": SILENT, "allowed_mentions": {"parse": []},
+            "components": [{"type": 1, "components": [
+                {"type": 2, "style": 1, "custom_id": PV_NEW, "label": "비공개 그룹방 만들기", "emoji": {"name": "🔒"}}]}]}
+
+
+def pv_ensure_panel(cfg, me):
+    """반영 때 1번: 비공개 대화 채널에 [🔒 비공개 그룹방 만들기] 안내를 고정. 이미 있으면 문구·버튼만 맞추고 새로 올리지 않음.
+    찾는 순서: 상태에 저장한 메시지 → 채널 고정 메시지 중 봇이 올린 pv:new. 반환: 'kept' | 'updated' | 'posted' | None(실패·꺼짐)."""
+    ch = private_channel(cfg)
+    if bot.DRY or not ch or not cfg.get("group", {}).get("private_panel", True):
+        return None
+    body = pv_panel_body()
+    st = bot.load_state()
+    g = st.setdefault("group", {})
+    mid = None
+    saved = (g.get("private_panel") or {})
+    if saved.get("ch") == ch:
+        try:
+            m = bot.api("GET", f"/channels/{ch}/messages/{saved['mid']}")
+            mid = m and str(m["id"])
+        except RuntimeError:
+            mid = None  # 지워졌으면 아래에서 고정 목록 확인 후 새로
+    if not mid:
+        try:
+            pins = bot.api("GET", f"/channels/{ch}/pins") or []
+        except RuntimeError as e:
+            bot.log(f"비공개 대화 채널 고정 목록 실패 ({str(e)[:80]})")
+            return None  # 못 읽으면 중복 위험이 있어 올리지 않음
+        if isinstance(pins, dict):
+            pins = [x.get("message", x) for x in pins.get("items") or []]
+        for m in pins:
+            comps = [c.get("custom_id") for r in m.get("components") or [] for c in r.get("components") or []]
+            if str((m.get("author") or {}).get("id")) == str(me) and PV_NEW in comps:
+                mid = str(m["id"])
+                break
+    if mid:
+        g["private_panel"] = {"ch": ch, "mid": mid}
+        bot.save_state(st)
+        try:
+            bot.api("PATCH", f"/channels/{ch}/messages/{mid}",
+                    {"content": body["content"], "components": body["components"]})
+            return "updated"
+        except RuntimeError as e:
+            bot.log(f"비공개 그룹방 안내 갱신 실패 ({str(e)[:80]})")
+            return "kept"
+    try:
+        msg = bot.api("POST", f"/channels/{ch}/messages", body)
+    except RuntimeError as e:
+        bot.log(f"비공개 그룹방 안내 올리기 실패 — 봇에 그 채널 메시지 보내기 권한 필요 ({str(e)[:100]})")
+        return None
+    if not msg:  # 채널이 없으면(404) api가 None을 돌려줌
+        bot.log("비공개 그룹방 안내 올리기 실패 — 비공개 대화 채널을 찾을 수 없어요 (group.private_channel_id 확인)")
+        return None
+    mid = str(msg["id"])
+    g["private_panel"] = {"ch": ch, "mid": mid}
+    bot.save_state(st)
+    try:
+        bot.api("PUT", f"/channels/{ch}/pins/{mid}")
+    except RuntimeError as e:
+        bot.log(f"비공개 그룹방 안내 고정 실패 ({str(e)[:80]})")
+    else:
+        drop_pin_notice(ch, mid)
+    bot.log("비공개 그룹방 안내 올림")
+    return "posted"
+
+
 def ping(cfg, tid, by, ids, again=False):
     """초대된 사람에게 멘션 한 번 (메시지 1개 = 사람당 알림 1개). config group.private_ping=false면 안 보냄."""
     if not ids or not cfg.get("group", {}).get("private_ping", True) or bot.DRY:
