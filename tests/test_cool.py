@@ -566,6 +566,7 @@ class DrawTest(unittest.TestCase):
         first = self.posts()[0]
         self.assertEqual(first["components"][0]["components"][0]["custom_id"], "dr:next")
         first_id = bot.load_state()["group"]["draw_last"]["CH2"]
+        self.assertIsInstance(first_id, str)
         self.calls.clear()
         cool.draw_free(self.cfg, "CH2", "5", ["6", "7"], "목걸이", "", now=self.t0, rng=random.Random(2))
         patches = [(p, b) for m, p, b in self.calls if m == "PATCH"]
@@ -575,3 +576,24 @@ class DrawTest(unittest.TestCase):
         cool.draw_free(self.cfg, "CH9", "5", ["6", "7"], "투구", "", now=self.t0, rng=random.Random(1))  # 다른 채널은 따로
         self.assertEqual([c for c in self.calls if c[0] == "PATCH"], [])
 
+
+
+    def test_draw_button_failed_removal_retried_next_time(self):
+        import random
+        cool.draw_free(self.cfg, "CH3", "5", ["6", "7"], "A", "", now=self.t0, rng=random.Random(1))
+        a_id = bot.load_state()["group"]["draw_last"]["CH3"]
+        real = bot.api
+
+        def flaky(method, path, body=None, reason=None):
+            if method == "PATCH" and a_id in path:
+                raise RuntimeError("PATCH -> 500")
+            return real(method, path, body, reason)
+        with mock.patch.object(bot, "api", flaky):
+            cool.draw_free(self.cfg, "CH3", "5", ["6", "7"], "B", "", now=self.t0, rng=random.Random(2))
+        keep = bot.load_state()["group"]["draw_last"]["CH3"]
+        self.assertIsInstance(keep, list)
+        self.assertIn(a_id, keep)  # 못 뗀 글을 기억
+        self.calls.clear()
+        cool.draw_free(self.cfg, "CH3", "5", ["6", "7"], "C", "", now=self.t0, rng=random.Random(3))
+        self.assertTrue(any(m == "PATCH" and a_id in p for m, p, b in self.calls))  # 다음엔 뗌
+        self.assertIsInstance(bot.load_state()["group"]["draw_last"]["CH3"], str)

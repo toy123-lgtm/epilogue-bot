@@ -904,19 +904,27 @@ DRAW_NEXT = [{"type": 1, "components": [
 
 
 def move_draw_button(ch, mid):
-    """추첨 채널에서 [🎲 아이템 추첨하기] 버튼은 항상 마지막 추첨 글에만: 새 결과에 달고, 앞 글에서는 뺌."""
+    """추첨 채널에서 [🎲 아이템 추첨하기] 버튼은 항상 마지막 추첨 글에만: 새 결과에 달고, 앞 글에서는 뗌.
+    앞 글에서 못 뗐으면(일시 오류) 그 글 번호를 남겨 두고 다음 추첨 때 다시 뗌. 채널은 최근 50곳까지만 기억."""
     if not mid:
         return
     st = bot.load_state()
     last = st.setdefault("group", {}).setdefault("draw_last", {})
-    old = last.get(str(ch))
-    last[str(ch)] = str(mid)
-    bot.save_state(st)
-    if old and old != str(mid):
+    stale = last.pop(str(ch), None)  # 뗄 글들: 문자열 하나 또는 목록
+    stale = [stale] if isinstance(stale, str) else list(stale or [])
+    left = []
+    for old in stale:
+        if old == str(mid):
+            continue
         try:
-            bot.api("PATCH", f"/channels/{ch}/messages/{old}", {"components": []})
+            bot.thread_call(str(ch), "PATCH", f"/channels/{ch}/messages/{old}", {"components": []})  # 404면 이미 없음
         except RuntimeError as e:
             bot.log(f"이전 추첨 버튼 떼기 실패 ({str(e)[:80]})")
+            left.append(old)
+    last[str(ch)] = [str(mid)] + left[:3] if left else str(mid)
+    for k in list(last)[:-50]:
+        last.pop(k)
+    bot.save_state(st)
 
 
 def draw_free(cfg, ch, uid, members, item, count_text, now=None, rng=None):

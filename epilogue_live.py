@@ -1024,7 +1024,11 @@ async def on_interaction(inter: discord.Interaction):
             logging.exception("스레드 버튼 처리 실패")
             return await safe_send(inter, f"처리 중 오류가 났어요: {str(e)[:150]}")
     if cid == "dr:next":  # 추첨 결과 글의 [🎲 아이템 추첨하기]: /추첨과 같은 입력창
-        return await inter.response.send_modal(DrawFormModal())
+        try:
+            return await inter.response.send_modal(DrawFormModal())
+        except Exception as e:
+            logging.exception("추첨 버튼 처리 실패")
+            return await safe_send(inter, f"처리 중 오류가 났어요: {str(e)[:150]}")
     if cid.startswith("cf:"):
         try:
             return await on_confess_button(inter, cid)
