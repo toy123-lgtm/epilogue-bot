@@ -819,13 +819,11 @@ async def on_thread_tool(inter, cid):
         return await inter.response.send_modal(RoomNameModal())
     if cid == "tt:close":  # [📁 닫기]: 접기만 (다시 쓰면 열림)
         await inter.response.defer(ephemeral=True, thinking=True)
-        try:  # '닫을까요?' 글이면 먼저 지움 (닫힌 스레드에 버튼이 남지 않게)
-            if inter.message and any(getattr(c, "custom_id", "") == "tt:keep" for r in inter.message.components
-                                     for c in getattr(r, "children", [])):
-                await inter.message.delete()
-        except discord.HTTPException:
-            pass
-        note = await work(cool.close_room, CFG, tid, uid, roles_of(inter), me)
+        mid = None
+        if inter.message and any(getattr(c, "custom_id", "") == "tt:keep" for r in inter.message.components
+                                 for c in getattr(r, "children", [])):
+            mid = str(inter.message.id)  # '닫을까요?' 글에서 눌렀으면 그 글도 같이 지움
+        note = await work(cool.close_room, CFG, tid, uid, roles_of(inter), me, mid)
         return await inter.followup.send(note, ephemeral=True)
     if cid == "tt:keep":  # 닫자는 글의 [계속 쓰기]
         await inter.response.defer(ephemeral=True, thinking=True)

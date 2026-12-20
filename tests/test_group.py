@@ -581,6 +581,37 @@ class ClosePromptTest(unittest.TestCase):
             self.assertIn("닫았어요", res)
             self.assertIn(("PATCH", "/channels/T", {"archived": True}), calls)
 
+    def test_prompt_deleted_before_archive(self):
+        st = self.state(done_at=1)
+        calls = []
+
+        def api(method, path, body=None, **kw):
+            calls.append((method, path))
+            if method == "GET" and path.endswith("/thread-members"):
+                return [{"user_id": "1"}]
+            return {"id": "T", "parent_id": "300", "type": 12} if method == "GET" else {}
+        with mock.patch.object(bot, "api", api), mock.patch.object(bot, "DRY", False), \
+                mock.patch.object(bot, "log", lambda *a: None), mock.patch.object(bot, "load_state", lambda: st):
+            cool.close_room(self.CFG, "T", "1", [], "999", "Q1")
+            cool.close_room(self.CFG, "T", "9", [], "999", "Q2")  # 권한 없으면 안 지움
+        dels = [c for c in calls if c[0] == "DELETE"]
+        self.assertEqual(dels, [("DELETE", "/channels/T/messages/Q1")])
+        self.assertLess(calls.index(("DELETE", "/channels/T/messages/Q1")), calls.index(("PATCH", "/channels/T")))
+
+    def test_archived_thread_not_asked_or_reopened(self):
+        st = self.state(done_at=1)
+        posts = []
+
+        def api(method, path, body=None, **kw):
+            if method == "POST":
+                posts.append(path)
+            return {"id": "T", "thread_metadata": {"archived": True}} if method == "GET" else {}
+        with mock.patch.object(bot, "api", api), mock.patch.object(bot, "DRY", False), \
+                mock.patch.object(bot, "log", lambda *a: None), mock.patch.object(bot, "save_state", lambda s: None):
+            cool.close_prompts(self.CFG, st, st["raid"], 2 * cool.DAY)
+        self.assertEqual(posts, [])
+        self.assertEqual(st["group"]["ask"]["T"], 10 ** 15)
+
     def test_close_works_after_record_pruned(self):  # 기록이 정리돼도 스레드 멤버면 닫을 수 있음
         res, _ = self.close_with({"raid": {"parties": {}}}, ["5"], "5", [])
         self.assertIn("닫았어요", res)

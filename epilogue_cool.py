@@ -1667,6 +1667,9 @@ def drop_check(cfg, tid, uid, roles, me=None):
     if str(th.get("parent_id")) not in parents - {""} or th.get("type") not in (11, 12):
         return False, "비공개 대화 방에서만 지울 수 있어요."
     staff = bool(set(cfg.get("staff_role_ids") or []) & set(roles or []))
+    p = _party_of(tid)
+    if p:
+        return False, "파티 스레드는 카드의 [내 기록 빼기]로 지워 주세요."
     owner = room_owner(tid)
     if owner == str(me):
         owner = None  # 예전에 봇이 만든 방(만든 사람 기록 없음)은 운영진만
@@ -1703,12 +1706,13 @@ def thread_place_ok(cfg, tid):
     except RuntimeError:
         return None
     parents = tt_conf(cfg)["parent_ids"] | {private_channel(cfg) or "", str(cfg.get("group", {}).get("record_channel_id") or "")}
-    if str(th.get("parent_id")) not in parents - {""} or th.get("type") not in (11, 12):
+    if th.get("type") not in (11, 12):
         return None
-    return th
+    known = any(q.get("parent") and q.get("ch") == str(tid) for q in _st()[1]["parties"].values())  # 다른 채널에서 만든 파티 스레드
+    return th if known or str(th.get("parent_id")) in parents - {""} else None
 
 
-def close_room(cfg, tid, uid, roles, me=None):
+def close_room(cfg, tid, uid, roles, me=None, prompt_mid=None):
     """[📁 닫기]: 스레드를 접음(지우지 않음, 누가 글을 쓰면 다시 열림). 닫기는 되돌릴 수 있어서
     그 스레드 멤버(파티원·방 사람들)와 운영진이면 누구나. 반환: 안내."""
     if not thread_place_ok(cfg, tid):
@@ -1717,6 +1721,11 @@ def close_room(cfg, tid, uid, roles, me=None):
     p = _party_of(tid)
     if not (staff or (p and in_party(p, uid)) or str(uid) in thread_member_ids(cfg, tid, me)):
         return "이 스레드 멤버나 운영진만 닫을 수 있어요."
+    if prompt_mid:  # '닫을까요?' 글은 닫기 전에 지움 (닫힌 스레드엔 지우기가 막힘)
+        try:
+            bot.api("DELETE", f"/channels/{tid}/messages/{prompt_mid}")
+        except RuntimeError:
+            pass
     try:
         bot.api("PATCH", f"/channels/{tid}", {"archived": True})
     except RuntimeError as e:
@@ -1744,7 +1753,7 @@ def close_prompts(cfg, st, r, now):
         return False
     recs = (st.get("dist") or {}).get("threads") or {}
     asks = st.setdefault("group", {}).setdefault("ask", {})
-    changed = False
+    changed, sent = False, 0
     for pid, p in r["parties"].items():
         ch = str(p.get("ch") or "")
         rec = recs.get(str(p.get("post") or ""))
@@ -1757,12 +1766,20 @@ def close_prompts(cfg, st, r, now):
                 "components": [{"type": 1, "components": [
                     {"type": 2, "style": 1, "custom_id": "tt:close", "label": "닫기", "emoji": {"name": "📁"}},
                     {"type": 2, "style": 2, "custom_id": "tt:keep", "label": "계속 쓰기"}]}]}
+        if sent >= 5:
+            break  # 처음 반영할 때 옛 기록이 한꺼번에 몰려도 한 번에 5개까지 (나머지는 다음 분에)
         try:
-            bot.thread_call(ch, "POST", f"/channels/{ch}/messages", body)
-            asks[ch] = 10 ** 15  # 물었음 (계속 쓰기를 누르면 7일 뒤로 바뀜)
+            th = bot.api("GET", f"/channels/{ch}")
+            if th is None or (th.get("thread_metadata") or {}).get("archived"):
+                asks[ch] = 10 ** 15  # 이미 닫혔거나 없는 스레드: 물을 필요 없음 (열어 두려면 다시 쓰면 됨)
+            else:
+                bot.api("POST", f"/channels/{ch}/messages", body)  # 닫힌 스레드를 다시 열지 않게 thread_call 안 씀
+                asks[ch] = 10 ** 15  # 물었음 (계속 쓰기를 누르면 7일 뒤로 바뀜)
+                sent += 1
         except RuntimeError as e:
             bot.log(f"닫기 질문 실패 ({str(e)[:80]})")
             asks[ch] = now + H  # 실패하면 1시간 뒤 다시
+        bot.save_state(st)  # 물을 때마다 바로 저장: 뒤 단계에서 오류가 나도 같은 글이 반복되지 않게
         changed = True
     return changed
 
