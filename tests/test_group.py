@@ -371,3 +371,75 @@ class PvPanelTest(unittest.TestCase):
         cfg = dict(self.CFG, group=dict(CFG["group"], private_panel=False))
         self.assertIsNone(cool.pv_ensure_panel(cfg, "999"))
         self.assertIsNone(cool.pv_ensure_panel(dict(CFG, group={}, thread_tools={}), "999"))
+
+
+class DropRoomTest(unittest.TestCase):
+    """비공개 대화 [🗑️ 방 삭제]: 만든 사람·운영진만, 비공개 대화 채널 아래 스레드만, 지우면 연결 기록 정리."""
+    CFG = dict(CFG, thread_tools={"panel_parent_ids": ["300"]}, staff_role_ids=["S"])
+
+    def run_with(self, state, fn, *args, thread=None, fail_delete=False):
+        calls = []
+        th = thread or {"id": "T", "parent_id": "300", "type": 12, "owner_id": "999"}
+
+        def api(method, path, body=None, **kw):
+            calls.append((method, path))
+            if method == "GET" and path == "/channels/T":
+                return th
+            if method == "DELETE" and fail_delete:
+                raise RuntimeError("DELETE -> 403")
+            return {}
+        with mock.patch.object(bot, "api", api), mock.patch.object(bot, "DRY", False), \
+                mock.patch.object(bot, "log", lambda *a: None), mock.patch.object(bot, "load_state", lambda: state), \
+                mock.patch.object(bot, "save_state", lambda s: None):
+            return fn(*args), calls
+
+    def test_creator_can_delete_and_state_cleaned(self):
+        st = {"group": {"rooms": {"T": "4"}, "private": {"9": "T", "8": "U"}}}
+        res, calls = self.run_with(st, cool.drop_room, self.CFG, "T", "4", [], "999")
+        self.assertEqual(res, "방을 지웠어요.")
+        self.assertIn(("DELETE", "/channels/T"), calls)
+        self.assertEqual(st["group"]["rooms"], {})
+        self.assertEqual(st["group"]["private"], {"8": "U"})
+
+    def test_others_cannot(self):
+        st = {"group": {"rooms": {"T": "4"}}}
+        res, calls = self.run_with(st, cool.drop_room, self.CFG, "T", "5", [], "999")
+        self.assertIn("만든 사람", res)
+        self.assertNotIn(("DELETE", "/channels/T"), calls)
+
+    def test_staff_can(self):
+        res, calls = self.run_with({"group": {"rooms": {"T": "4"}}}, cool.drop_room, self.CFG, "T", "5", ["S"], "999")
+        self.assertEqual(res, "방을 지웠어요.")
+
+    def test_old_bot_room_staff_only(self):  # 기록 없는 예전 방: owner가 봇이면 운영진만
+        res, calls = self.run_with({}, cool.drop_check, self.CFG, "T", "4", [], "999")
+        self.assertFalse(res[0])
+        self.assertIn("운영진만", res[1])
+
+    def test_hand_made_thread_owner(self):
+        th = {"id": "T", "parent_id": "300", "type": 12, "owner_id": "7"}
+        res, _ = self.run_with({}, cool.drop_check, self.CFG, "T", "7", [], "999", thread=th)
+        self.assertTrue(res[0])
+
+    def test_only_private_channel_threads(self):  # 파티 스레드 등 다른 곳에선 안 됨 (운영진도)
+        th = {"id": "T", "parent_id": "555", "type": 12}
+        res, calls = self.run_with({"group": {"rooms": {"T": "4"}}}, cool.drop_room, self.CFG, "T", "4", ["S"], "999",
+                                   thread=th)
+        self.assertIn("비공개 대화 방에서만", res)
+        self.assertNotIn(("DELETE", "/channels/T"), calls)
+
+    def test_delete_fails(self):
+        st = {"group": {"rooms": {"T": "4"}}}
+        res, _ = self.run_with(st, cool.drop_room, self.CFG, "T", "4", [], "999", fail_delete=True)
+        self.assertIn("권한", res)
+        self.assertEqual(st["group"]["rooms"], {"T": "4"})
+
+    def test_panel_has_drop_row(self):
+        comps = cool.tt_panel()["components"]
+        self.assertEqual(len(comps[0]["components"]), 5)
+        self.assertEqual(comps[1]["components"][0]["custom_id"], "tt:drop")
+
+    def test_creator_saved_on_open(self):
+        with FakeDiscord() as f:
+            cool.pick_private(dict(CFG, thread_tools={"panel_parent_ids": ["300"]}), "4", ["5"], me="999")
+        self.assertEqual(f.state["group"]["rooms"], {"x1": "4"})

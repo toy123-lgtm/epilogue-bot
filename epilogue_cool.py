@@ -1469,6 +1469,12 @@ def open_private(cfg, ch, by, ids, name, intro, on_created=None):
         bot.log(f"비공개 대화 만들기 실패 ({str(e)[:100]})")
         return None, "비공개 대화를 만들지 못했어요. 봇에 그 채널의 비공개 스레드 만들기 권한이 있는지 확인해 주세요."
     tid = str(th["id"])
+    st = bot.load_state()  # 만든 사람 기록: [🗑️ 방 삭제]는 만든 사람·운영진만
+    rooms = st.setdefault("group", {}).setdefault("rooms", {})
+    rooms[tid] = by
+    for k in list(rooms)[:-500]:  # 오래된 것부터 정리
+        rooms.pop(k)
+    bot.save_state(st)
     if on_created:
         on_created(tid)
     tt_post_panel(cfg, tid, dict(tt_panel(cfg), content=intro))  # 아직 아무도 없을 때 올려서 버튼·고정 알림이 안 감
@@ -1604,11 +1610,67 @@ def tt_buttons(rec=False):
     return row
 
 
+DROP = {"type": 2, "style": 4, "custom_id": "tt:drop", "label": "방 삭제", "emoji": {"name": "🗑️"}}
+
+
 def tt_panel(cfg=None):
-    """버튼만 달린 짧은 안내 (비공개 대화 스레드용)."""
+    """버튼만 달린 짧은 안내 (비공개 대화 스레드용). 한 줄 5개 제한이라 [🗑️ 방 삭제]는 둘째 줄."""
     row = tt_buttons(rec=True)
     return {"content": "-# 🧵 이 대화용 버튼이에요.", "flags": SILENT,
-            "components": [{"type": 1, "components": row}], "allowed_mentions": {"parse": []}}
+            "components": [{"type": 1, "components": row}, {"type": 1, "components": [DROP]}],
+            "allowed_mentions": {"parse": []}}
+
+
+def room_owner(tid):
+    """비공개 대화를 만든 사람: 봇이 만든 방은 기록, 사람이 직접 만든 스레드는 디스코드 owner_id. 모르면 None."""
+    by = (bot.load_state().get("group", {}).get("rooms") or {}).get(str(tid))
+    if by:
+        return str(by)
+    try:
+        th = bot.api("GET", f"/channels/{tid}") or {}
+    except RuntimeError:
+        return None
+    return str(th.get("owner_id") or "") or None
+
+
+def drop_check(cfg, tid, uid, roles, me=None):
+    """[🗑️ 방 삭제]를 눌러도 되는지. 비공개 대화 채널 아래 스레드만, 만든 사람·운영진만. (가능 여부, 안 되면 안내)"""
+    try:
+        th = bot.api("GET", f"/channels/{tid}") or {}
+    except RuntimeError as e:
+        return False, f"방 정보를 읽지 못했어요: {str(e)[:80]}"
+    parents = tt_conf(cfg)["parent_ids"] | {private_channel(cfg) or ""}
+    if str(th.get("parent_id")) not in parents - {""} or th.get("type") not in (11, 12):
+        return False, "비공개 대화 방에서만 지울 수 있어요."
+    staff = bool(set(cfg.get("staff_role_ids") or []) & set(roles or []))
+    owner = room_owner(tid)
+    if owner == str(me):
+        owner = None  # 예전에 봇이 만든 방(만든 사람 기록 없음)은 운영진만
+    if not staff and str(uid) != owner:
+        return False, ("이 방을 만든 사람이나 운영진만 지울 수 있어요." if owner
+                       else "만든 사람 기록이 없는 방이라 운영진만 지울 수 있어요.")
+    return True, ""
+
+
+def drop_room(cfg, tid, uid, roles, me=None):
+    """비공개 대화 방 삭제 (다시 확인 후). 연결 기록(만든 사람·소그룹 글 연결)도 정리. 반환: 안내 (성공이면 방이 사라져 안 보일 수 있음)."""
+    ok, why = drop_check(cfg, tid, uid, roles, me)
+    if not ok:
+        return why
+    try:
+        bot.api("DELETE", f"/channels/{tid}")
+    except RuntimeError as e:
+        bot.log(f"비공개 대화 삭제 실패 ({str(e)[:100]})")
+        return "방을 지우지 못했어요. 봇에 스레드 관리하기 권한이 있는지 확인해 주세요."
+    st = bot.load_state()
+    g = st.setdefault("group", {})
+    (g.get("rooms") or {}).pop(str(tid), None)
+    for src, t in list((g.get("private") or {}).items()):
+        if str(t) == str(tid):
+            g["private"].pop(src)
+    bot.save_state(st)
+    bot.log(f"비공개 대화 삭제: {tid}")
+    return "방을 지웠어요."
 
 
 def tt_refresh_panels(cfg, me):
@@ -1623,7 +1685,7 @@ def tt_refresh_panels(cfg, me):
         bot.log(f"열린 스레드 목록 실패 ({str(e)[:80]})")
         return 0
     want = tt_panel(cfg)["components"]
-    ids_want = [c["custom_id"] for c in want[0]["components"]]
+    ids_want = [c["custom_id"] for r in want for c in r["components"]]
     n = 0
     for t in rows:
         if str(t.get("parent_id")) not in parents:
