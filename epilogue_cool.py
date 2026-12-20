@@ -613,22 +613,32 @@ def _edit_card(cfg, pid, p):
             bot.log(f"카드 수정 실패 ({str(e)[:80]})")
 
 
+CARD_V = 2  # 카드 버튼 줄이 바뀔 때 올림 (📣·📁 추가 = 2)
+
+
 def refresh_cards(cfg):
-    """반영 때 1번: 이미 올라간 파티 카드의 버튼 줄을 지금 버튼(📣 멤버 전체 태그·📁 닫기 등)으로 맞춤.
-    닫힌(보관된) 스레드는 다시 열지 않고 건너뜀 — 누가 글을 쓰면 열리고 그때 알림·수정으로 갱신됨. 바꾼 개수."""
+    """반영 때 1번(버전이 바뀐 뒤 처음 켤 때만): 이미 올라간 파티 카드의 버튼 줄을 지금 버튼(📣 멤버 전체 태그·📁 닫기)으로 맞춤.
+    닫힌(보관된) 스레드는 다시 열지 않고 건너뜀 — 그런 카드는 알림·시각 수정 등으로 카드가 갱신될 때 새 버튼이 붙음. 바꾼 개수."""
     if bot.DRY:
         return 0
-    _, r = _st()
+    st, r = _st()
+    if st.get("group", {}).get("cards_v", 0) >= CARD_V:
+        return 0
     n = 0
     for pid, p in list(r["parties"].items()):
-        if not p.get("msg") or not p.get("ch"):
-            continue
+        if not p.get("msg") or not p.get("ch") or next_at(cfg, p) + 2 * DAY < now_ms():
+            continue  # 지난 기록은 곧 정리돼서 건너뜀
         try:
-            bot.api("PATCH", f"/channels/{p['ch']}/messages/{p['msg']}", {"components": card(cfg, pid, p)["components"]})
-            n += 1
+            if bot.api("PATCH", f"/channels/{p['ch']}/messages/{p['msg']}", {"components": card(cfg, pid, p)["components"]}) is not None:
+                n += 1
         except RuntimeError as e:
             if "50083" not in str(e):
                 bot.log(f"카드 버튼 갱신 실패 ({str(e)[:80]})")
+        except (KeyError, TypeError, ValueError) as e:  # 옛 기록 한 건이 이상해도 나머지는 계속
+            bot.log(f"카드 버튼 갱신 건너뜀 {pid} ({e!r})")
+    st = bot.load_state()
+    st.setdefault("group", {})["cards_v"] = CARD_V
+    bot.save_state(st)
     if n:
         bot.log(f"파티 카드 버튼 갱신: {n}개")
     return n
