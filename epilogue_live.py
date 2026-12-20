@@ -655,6 +655,28 @@ async def on_group_button(inter, cid):
         return await inter.response.send_modal(PostModal("", {}, submit))
 
 
+class HorntailConfirmModal(discord.ui.Modal):
+    """혼테일 확정 명단: 투표자 중 길드원(또는 지난 확정 명단)을 미리 채우고, 고쳐서 확정."""
+
+    def __init__(self, date, title, names):
+        super().__init__(title=title[:45])
+        self.date = date
+        self.names = discord.ui.TextInput(label="한 줄에 한 명 (시트 이름 그대로, 손님·용병 빼고)",
+                                          style=discord.TextStyle.paragraph, default=names[:1000] or None,
+                                          required=True, max_length=1000)
+        self.add_item(self.names)
+
+    async def on_submit(self, inter):
+        await inter.response.defer(ephemeral=True, thinking=True)
+        try:
+            note = await work(bot.hc_confirm, CFG, self.date, str(inter.user.id), roles_of(inter),
+                              str(self.names.value), str(inter.channel_id))
+        except Exception as e:
+            logging.exception("혼테일 확정 실패")
+            note = f"확정 중 오류가 났어요: {str(e)[:150]}"
+        await inter.followup.send(note, ephemeral=True, allowed_mentions=NONE)
+
+
 class ThreadNamesModal(discord.ui.Modal):
     """스레드 [➕ 멤버 추가]·[➖ 멤버 제외]: 이름을 적어 처리 (제외는 이 스레드 멤버 중에서만 찾음)."""
 
@@ -696,20 +718,6 @@ async def on_thread_tool(inter, cid):
     if cid in ("tt:add", "tt:del"):
         # 사람 선택 메뉴는 한글 검색 때 글자가 잘려 보여서 이름 입력창으로. 입력창은 바로 열려 3초 제한에도 안 걸림
         return await inter.response.send_modal(ThreadNamesModal(cid == "tt:add"))
-    if cid == "tt:ok":  # 날짜를 골라야 반영 (잘못 눌러도 시트가 바로 바뀌지 않게)
-        if not set(CFG.get("staff_role_ids") or []) & set(roles_of(inter)):
-            return await inter.response.send_message("운영진만 확정할 수 있어요.", ephemeral=True)
-        v = discord.ui.View(timeout=300)
-        for i, lab in enumerate(cool.confirm_labels()):
-            v.add_item(discord.ui.Button(style=discord.ButtonStyle.success if i == 1 else discord.ButtonStyle.secondary,
-                                         label=lab + (" 오늘" if i == 1 else ""), custom_id=f"tt:okd:{lab}"))
-        return await inter.response.send_message(
-            "📒 **어느 날짜로 확정할까요?** 지금 이 스레드 멤버(손님·용병 제외)로 출석 시트 그 날짜 회차를 맞추고, "
-            "새로 확정된 사람에게만 멘션을 한 번 보내요.", view=v, ephemeral=True)
-    if cid.startswith("tt:okd:"):
-        await inter.response.edit_message(content="출석 시트에 반영 중…", view=None)
-        note = await work(cool.tt_confirm, CFG, tid, uid, roles_of(inter), cid[len("tt:okd:"):], me)
-        return await inter.edit_original_response(content=note, allowed_mentions=NONE)
     if cid in ("tt:sel", "tt:rm"):
         res = ((inter.data or {}).get("resolved") or {}).get("users", {})
         ids = [str(u) for u in (inter.data or {}).get("values", []) if not res.get(str(u), {}).get("bot")]
@@ -849,6 +857,13 @@ async def on_interaction(inter: discord.Interaction):
         except Exception as e:
             logging.exception("소그룹 버튼 처리 실패")
             return await safe_send(inter, f"처리 중 오류가 났어요: {str(e)[:150]}")
+    if cid.startswith("hc:ok:"):  # 혼테일 출발 알림의 [✅ 이 멤버로 확정]
+        if not set(CFG.get("staff_role_ids") or []) & set(roles_of(inter)):
+            return await inter.response.send_message("운영진만 확정할 수 있어요.", ephemeral=True)
+        title, names = bot.hc_prefill(cid[len("hc:ok:"):])
+        if not title:
+            return await inter.response.send_message("지난 일정이라 확정할 수 없어요.", ephemeral=True)
+        return await inter.response.send_modal(HorntailConfirmModal(cid[len("hc:ok:"):], title, names))
     if cid.startswith("tt:"):
         try:
             return await on_thread_tool(inter, cid)

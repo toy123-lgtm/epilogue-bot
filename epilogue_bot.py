@@ -24,6 +24,7 @@
 """
 import json
 import os
+import re
 import socket
 import ssl
 import sys
@@ -1449,6 +1450,102 @@ def attendance(cfg):
         save_state(st)
 
 
+def att_map(cfg, ids):
+    """디스코드 ID → 출석 시트 이름 (길드원만, 손님·용병 제외). {이름: ID}"""
+    ac = cfg.get("attendance", {})
+    guild_role = ac.get("guild_role_id") or cfg.get("poll", {}).get("mention_role_id")
+    alias = ac.get("aliases", {})
+    out = {}
+    for uid in ids:
+        mem = api("GET", f"/guilds/{cfg['guild_id']}/members/{uid}")
+        if not mem or (guild_role and guild_role not in mem["roles"]):
+            continue
+        raw = mem.get("nick") or mem["user"].get("global_name") or mem["user"]["username"]
+        nick = raw.split("/")[0].strip()
+        out[alias.get(nick, nick)] = str(uid)
+    return out
+
+
+# ---------- 혼테일 출발 알림의 [✅ 이 멤버로 확정] ----------
+
+def hc_buttons(x):
+    return [{"type": 1, "components": [{"type": 2, "style": 3, "custom_id": f"hc:ok:{x['date']}",
+                                        "label": "이 멤버로 확정", "emoji": {"name": "✅"}}]}]
+
+
+def hc_label(x):
+    y, mo, d = map(int, x["date"].split("-"))
+    return f"{mo:02d}/{d:02d}({x['day']})"
+
+
+def hc_item(date):
+    st = load_state()
+    for x in (st.get("remind") or {}).get("items", []):
+        if x.get("date") == date:
+            return st, x
+    return st, None
+
+
+def hc_prefill(date):
+    """입력창에 미리 채울 명단: 지난 확정 명단, 없으면 투표자 중 길드원. (제목, 줄바꿈 명단)"""
+    _, x = hc_item(date)
+    if not x:
+        return None, ""
+    names = x.get("confirmed_names") or list((x.get("att_map") or {}).keys())
+    return f"{hc_label(x)} {x['depart']}시 확정 명단", "\n".join(names)
+
+
+def hc_confirm(cfg, date, uid, roles, text, ch=None):
+    """확정 입력창 제출: 그 날짜 회차를 이 명단으로 시트에 덮어쓰고, 새로 확정된 사람에게만 멘션 한 번.
+    이후 출발 1시간 뒤 자동 반영(투표자 기준)은 이 날짜를 건드리지 않음. 운영진만. 반환: 누른 사람에게만 보일 안내."""
+    if not set(cfg.get("staff_role_ids") or []) & set(roles or []):
+        return "운영진만 확정할 수 있어요."
+    st, x = hc_item(date)
+    if not x:
+        return "지난 일정이라 확정할 수 없어요."
+    names = list(dict.fromkeys(n.strip() for n in re.split(r"[\n,]+", text or "") if n.strip()))
+    if not names:
+        return "명단이 비어 있어요."
+    label = hc_label(x)
+    url = env_url("SHEET_WEBHOOK")
+    if not url:
+        return "출석 시트 연결(SHEET_WEBHOOK)이 설정돼 있지 않아요."
+    if DRY:
+        return f"(시험 모드) {label} {len(names)}명으로 확정할 거예요."
+    res = sheet_post(url, label, names, mode="replace")
+    if res.get("status") == "exists":
+        return ("시트 스크립트가 옛 버전이라 덮어쓰지 못했어요. 출석 시트의 Apps Script를 새 버전으로 바꾸고 "
+                "배포 관리에서 새 버전으로 배포해 주세요.")
+    if res.get("status") != "ok":
+        return f"출석 시트 반영 실패: {str(res.get('error', res))[:150]}"
+    known = x.get("att_map") or {}
+    ids = [known[n] for n in names if n in known]
+    rest = [n for n in names if n not in known]
+    if rest:
+        more, _ = resolve_names(cfg, rest)
+        ids += [i for i in more if i not in ids]
+    prev = set(x.get("confirmed_ids") or [])
+    new = [i for i in ids if i not in prev and i != str(uid)][:90]
+    x.update(confirmed=True, att=True, confirmed_names=names, confirmed_ids=ids)  # att: 자동 반영이 덮어쓰지 않게
+    save_state(st)
+    ch = ch or x.get("remind_ch")
+    if new and ch:
+        head = (f"✅ <@{uid}>님이 {label} {x['depart']}시 혼테일 인원을 확정했어요 ({len(names)}명)" if not prev
+                else f"✅ {label} 혼테일 확정 인원에 추가됐어요")
+        try:
+            api("POST", f"/channels/{ch}/messages", {"content": head + "\n" + " ".join(f"<@{i}>" for i in new),
+                                                      "allowed_mentions": {"parse": [], "users": new}})
+        except RuntimeError as e:
+            log(f"확정 멘션 실패 ({str(e)[:80]})")
+    miss = res.get("unmatched") or []
+    verb = "다시 맞췄어요" if res.get("replaced") else "새로 체크했어요"
+    out = f"📒 출석 시트 {label} {res.get('round')}회차를 {len(res.get('matched') or [])}명으로 {verb}."
+    if miss:
+        out += f"\n⚠️ 시트에 없는 이름: {', '.join(miss)} → 시트에 추가하고 체크해 주세요"
+    notify(cfg, out + f" (혼테일 확정 <@{uid}>)")
+    return out + (f"\n멘션 {len(new)}명" if new else "\n새로 부를 사람이 없어 멘션은 안 보냈어요.")
+
+
 def att_names(cfg, ids):
     """디스코드 ID → 출석 시트 이름(서버 닉 '닉/직업/레벨'의 첫 칸, 별칭 적용). 길드원 역할 없는 손님·용병은 셈만.
     반환: (이름 목록, 제외 인원)"""
@@ -1559,8 +1656,13 @@ def remind(cfg):
                       "못 오시면 지금 바로 운영진에게 DM 주세요.")
             log(f"출발 리마인드 -> 채널 {ch}: {x['date']} {x['depart']}시, {len(ids)}명")
             if not DRY:
+                try:  # [✅ 이 멤버로 확정] 입력창에 미리 채울 시트 이름 (입력창은 3초 안에 떠야 해서 미리 계산)
+                    x["att_map"] = att_map(cfg, x["ids"])
+                except RuntimeError as e:
+                    log(f"확정 명단 미리 채우기 실패 ({str(e)[:80]})")
                 sent = api("POST", f"/channels/{ch}/messages",
-                           {"content": text[:1990], "allowed_mentions": {"parse": [], "users": ids}}) or {}
+                           {"content": text[:1990], "allowed_mentions": {"parse": [], "users": ids},
+                            "components": hc_buttons(x)}) or {}
                 if sent.get("id"):  # 그날만 출발 안 했으면 운영진이 이 알림에 ❌ → 출석 반영 안 함
                     x["remind_msg"], x["remind_ch"] = sent["id"], ch
             x["done"], changed = True, True
