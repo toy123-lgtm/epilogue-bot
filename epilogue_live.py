@@ -725,12 +725,14 @@ async def on_group_button(inter, cid):
         ch = str(inter.channel_id)  # 파티 스레드는 이 채널 아래에 만들어짐
         rec = str(CFG.get("group", {}).get("record_channel_id") or "")
         src = None
-        homes = cool.group_forums(CFG) | cool.tt_conf(CFG)["parent_ids"] | {cool.private_channel(CFG) or ""}
-        if rec and str(getattr(inter.channel, "parent_id", "") or "") in homes - {""}:
-            ch = rec  # 포럼 글·비공개 대화 안에서는 스레드를 또 만들 수 없어서 파티-공지 채널에 기록
-            src = str(inter.channel_id)  # 분배가 끝나면 이 글·대화도 같이 보관
+        parent = str(getattr(inter.channel, "parent_id", "") or "")
+        rooms = (cool.tt_conf(CFG)["parent_ids"] | {cool.private_channel(CFG) or ""}) - {""}
+        room_parent = parent if parent in rooms else None  # 비공개 대화방: 카드를 이 방에 (방 하나로 합침)
+        if not room_parent and rec and parent in cool.group_forums(CFG):
+            ch = rec  # 포럼 글 안에서는 스레드를 또 만들 수 없어서 파티-공지 채널에 기록
+            src = str(inter.channel_id)  # 분배가 끝나면 이 글도 같이 보관
         try:
-            ok, note = await work(lambda: cool.record(CFG, key, uid, st["ids"], ch, src=src))
+            ok, note = await work(lambda: cool.record(CFG, key, uid, st["ids"], ch, src=src, room_parent=room_parent))
         except Exception as e:
             logging.exception("입장 기록 실패")
             note = f"기록 중 오류가 났어요: {str(e)[:150]}"

@@ -451,3 +451,41 @@ class DropRoomTest(unittest.TestCase):
         with FakeDiscord() as f:
             cool.pick_private(dict(CFG, thread_tools={"panel_parent_ids": ["300"]}), "4", ["5"], me="999")
         self.assertEqual(f.state["group"]["rooms"], {"x1": "4"})
+
+
+class RoomMergeTest(unittest.TestCase):
+    """비공개 대화방에서 입장 기록 → 새 파티 스레드 없이 그 방에 카드 (방 하나로 합침)."""
+    CFG = dict(CFG, thread_tools={"panel_parent_ids": ["300"]})
+
+    def test_record_in_room(self):
+        CCFG = {"guild_id": "G", "staff_role_ids": ["staff"]}
+        with FakeDiscord() as f, mock.patch.object(cool, "refresh_board", lambda *a, **k: None):
+            ok, note = cool.record(CCFG, "zakum", "4", ["5"], "R", room_parent="300")
+            self.assertTrue(ok, note)
+            self.assertIn("이 대화방", note)
+            self.assertEqual(f.of("POST", "/threads"), [])  # 새 스레드 안 만듦
+            self.assertTrue(f.of("POST", "/channels/R/messages"))  # 카드는 방에
+            p = list(f.state["raid"]["parties"].values())[0]
+            self.assertEqual((p["ch"], p["parent"], p["room"]), ("R", "300", True))
+            # 지워도 방은 남김 (카드만)
+            f.calls.clear()
+            cool._remove_card(p)
+            self.assertNotIn(("DELETE", "/channels/R", None), f.calls)
+            # 같은 방에서 또 기록해도 방에 (부모 채널로 새지 않음)
+            ok, note = cool.record(CCFG, "toad", "4", ["5"], "R", room_parent="300")
+            self.assertEqual(f.of("POST", "/threads"), [])
+
+    def test_owner_from_ping_message(self):
+        calls = []
+
+        def api(method, path, body=None, **kw):
+            if path == "/channels/T":
+                return {"id": "T", "parent_id": "300", "type": 12, "owner_id": "999"}
+            if "messages?after=0" in path:
+                return [{"author": {"id": "999"}, "content": "-# 🧵 비공개 대화예요."},
+                        {"author": {"id": "999"}, "content": "<@4>님이 비공개 대화를 열었어요\n<@5>"}]
+            return {}
+        with mock.patch.object(bot, "api", api), mock.patch.object(bot, "load_state", lambda: {}):
+            self.assertEqual(cool.room_owner("T"), "4")
+            self.assertTrue(cool.drop_check(self.CFG, "T", "4", [], "999")[0])
+            self.assertFalse(cool.drop_check(self.CFG, "T", "5", [], "999")[0])
