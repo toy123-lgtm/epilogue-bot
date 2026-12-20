@@ -10,6 +10,7 @@
   자동 갱신 주간 일정표(/일정표), /달력, /입장버튼
 - 소그룹-대화 새 글마다 봇이 [이 멤버로 입장 기록]·[이 멤버로 기타 분배글] 버튼을 자동으로 달고, 글에 태그된 사람·댓글 단 사람을 후보로 미리 채움.
   입장 기록 화면의 [🔊 음성채널 사람 불러오기]는 접속자를 후보로 채우고 구경꾼은 빼서 확정 (음성 상태 인텐트 사용)
+- 🔒비공개 대화 채널에 고정된 [🔒 비공개 그룹방 만들기](반영 때 1번 올리고, 있으면 재사용. config group.private_panel=false면 끔)
 - 입장 기록 선택 화면의 [🔒 비공개 대화 만들기]: 포럼 글 없이 고른 사람(음성채널 접속자 미리 채움)으로 바로 비공개 대화. 대화 안 [🗓️ 입장 기록]은 대화 멤버를 후보로 채움
 - 소그룹 글의 [🔒 이 멤버로 비공개 대화]: 후보를 group.private_channel_id(없으면 panel_parent_ids 첫 채널) 비공개 스레드에 알림 없이 초대 + 멘션 1번
 - 소그룹 글(·config thread_tools.panel_parent_ids 아래 비공개 스레드)에 [📣 멤버 전체 태그]·[➕ 멤버 추가]·[➖ 멤버 제외] 버튼:
@@ -287,6 +288,8 @@ def pick_view(token):
     if st["mode"] == "pv":
         v.add_item(discord.ui.Button(label="이 멤버로 비공개 대화", emoji="🔒", style=discord.ButtonStyle.success, row=1,
                                      custom_id=f"gp:pv:{token}"))
+        v.add_item(discord.ui.Button(label="이름으로 적기", emoji="✏️", style=discord.ButtonStyle.secondary, row=1,
+                                     custom_id=f"gp:pvn:{token}"))
     elif st["mode"] == "rec" and st["raid"]:
         v.add_item(discord.ui.Button(label="이대로 기록", emoji="✅", style=discord.ButtonStyle.success, row=1,
                                      custom_id=f"gp:go:{token}:{st['raid']}"))
@@ -560,6 +563,66 @@ async def on_extra_button(inter):
     await inter.response.send_modal(PostModal("", cool.extra_fields(tid), submit))
 
 
+async def pv_start(inter, raid=None, edit=False):
+    """비공개 대화 사람 고르기 화면: 음성채널에 있으면 그 사람들을 후보로, 아니면 빈 목록에서 고르기."""
+    name, ids = voice_candidates(inter)
+    ids = await drop_bots(inter.guild, ids) if ids else []
+    token = new_pick(str(inter.user.id), ids, "pv", raid)
+    head = (f"🔒 **{name}**에 있는 사람으로 비공개 대화를 만들까요? 구경만 하러 온 사람은 빼 주세요." if ids
+            else "🔒 **같이 대화할 사람을 골라 주세요.** 한글 검색이 잘리면 [✏️ 이름으로 적기]를 눌러 주세요.")
+    if edit:
+        return await inter.response.edit_message(content=pick_text(token, head), view=pick_view(token))
+    return await inter.response.send_message(pick_text(token, head), view=pick_view(token), ephemeral=True,
+                                             allowed_mentions=NONE)
+
+
+async def pv_create(inter, st, ids):
+    """고른 사람으로 비공개 대화 만들기 (이미 응답한 상호작용의 원래 메시지를 결과로 바꿈)."""
+    uid = str(inter.user.id)
+    raid = st.get("raid")
+    name = f"{cool.raid(CFG, raid)['name']} · {inter.user.display_name}" if raid in cool.active(CFG) \
+        else inter.user.display_name
+    try:
+        note = await work(cool.pick_private, CFG, uid, ids, str(client.user.id), name)
+    except Exception as e:
+        logging.exception("비공개 대화 만들기 실패")
+        note = f"비공개 대화를 만들지 못했어요: {str(e)[:150]}"
+    return note
+
+
+class PvNamesModal(discord.ui.Modal, title="이름으로 적기"):
+    """비공개 대화 고르기 화면의 [✏️ 이름으로 적기]: 위에서 고른 사람 + 적은 이름으로 바로 만듦 (한글 검색 잘림 대신)."""
+    names = discord.ui.TextInput(label="같이 대화할 이름 (띄어쓰기로 구분)", placeholder="예: 웅식 추링  (이름 일부만 써도 돼요)",
+                                 style=discord.TextStyle.paragraph, max_length=500)
+
+    def __init__(self, token):
+        super().__init__()
+        self.token = token
+
+    async def on_submit(self, inter):
+        st = PICKS.get(self.token)
+        if not st:
+            return await inter.response.send_message("이 화면은 만료됐어요. 버튼을 다시 눌러 주세요.", ephemeral=True)
+        await inter.response.defer(ephemeral=True, thinking=True)
+        try:
+            members = await asyncio.wait_for(fetch_all_members(inter.guild), 30)
+            found, problems = cool.match_names(members, str(self.names.value))
+        except discord.Forbidden:
+            return await inter.followup.send("봇이 서버 멤버 목록을 볼 권한이 없어요. 위 목록에서 골라 주세요.", ephemeral=True)
+        except Exception as e:
+            logging.exception("비공개 대화 이름 조회 실패")
+            return await inter.followup.send(f"이름을 확인하지 못했어요: {str(e)[:120]}", ephemeral=True)
+        if problems:  # 화면은 그대로 두고 다시 적게 함
+            return await inter.followup.send("이름을 확인해 주세요.\n" + "\n".join(problems), ephemeral=True)
+        ids = list(dict.fromkeys(st["ids"] + [str(u) for u in found]))
+        if not [u for u in ids if u != str(inter.user.id)]:
+            return await inter.followup.send("같이 대화할 사람을 한 명 이상 적어 주세요.", ephemeral=True)
+        if PICKS.pop(self.token, None) is None:  # 그 사이 다른 버튼으로 이미 만들었으면 또 만들지 않음
+            return await inter.followup.send("이미 처리된 화면이에요.", ephemeral=True)
+        note = await pv_create(inter, st, ids)
+        await inter.followup.send(note, ephemeral=True, allowed_mentions=NONE)
+
+
 async def on_raid_button(inter, cid):
     _, act, arg = (cid.split(":") + ["", ""])[:3]
     uid, ch = str(inter.user.id), str(inter.channel_id)
@@ -584,13 +647,8 @@ async def on_raid_button(inter, cid):
         token = new_pick(uid, ids, "rec", arg)
         return await inter.response.edit_message(
             content=pick_text(token, f"🔊 **{name}**에 있는 사람을 불러왔어요. 구경만 하러 온 사람은 빼 주세요."), view=pick_view(token))
-    if act == "pv":  # 기록 화면 → 비공개 대화: 음성채널에 있으면 그 사람들을 후보로, 아니면 빈 목록에서 고르기
-        name, ids = voice_candidates(inter)
-        ids = await drop_bots(inter.guild, ids) if ids else []
-        token = new_pick(uid, ids, "pv", arg)
-        head = (f"🔒 **{name}**에 있는 사람으로 비공개 대화를 만들까요? 구경만 하러 온 사람은 빼 주세요." if ids
-                else "🔒 **같이 대화할 사람을 골라 주세요.** 한글 이름이 검색에서 잘리면, 대화를 만든 뒤 [➕ 멤버 추가]로 이름을 적어 넣어도 돼요.")
-        return await inter.response.edit_message(content=pick_text(token, head), view=pick_view(token))
+    if act == "pv":  # 기록 화면 → 비공개 대화
+        return await pv_start(inter, arg, edit=True)
     if act == "add":
         return await inter.response.send_message("파티에 추가할 사람을 골라 주세요. 스레드에 초대되고 카드·다시 입장 가능 시각에 반영돼요.",
                                                  view=AddView(arg), ephemeral=True)
@@ -646,18 +704,14 @@ async def on_group_button(inter, cid):
         res = ((inter.data or {}).get("resolved") or {}).get("users", {})
         st["ids"] = [str(u) for u in (inter.data or {}).get("values", []) if not res.get(str(u), {}).get("bot")]
         return await inter.response.defer()
+    if act == "pvn":  # 이름으로 적기 (입력창은 바로 열려 3초 제한에 안 걸림)
+        return await inter.response.send_modal(PvNamesModal(token))
     if act == "pv":  # 한 번만: 토큰을 먼저 지워 두 번 눌러도 대화가 두 개 생기지 않음
         if not [u for u in st["ids"] if u != uid]:
             return await inter.response.send_message("같이 대화할 사람을 위에서 한 명 이상 골라 주세요.", ephemeral=True)
         PICKS.pop(token, None)
         await inter.response.edit_message(content="비공개 대화 만드는 중…", view=None)
-        name = f"{cool.raid(CFG, st['raid'])['name']} · {inter.user.display_name}" if st.get("raid") in cool.active(CFG) \
-            else inter.user.display_name
-        try:
-            note = await work(cool.pick_private, CFG, uid, st["ids"], str(client.user.id), name)
-        except Exception as e:
-            logging.exception("비공개 대화 만들기 실패")
-            note = f"비공개 대화를 만들지 못했어요: {str(e)[:150]}"
+        note = await pv_create(inter, st, st["ids"])
         return await inter.edit_original_response(content=note, allowed_mentions=NONE)
     key = parts[3]
     if act == "go":
@@ -895,6 +949,12 @@ async def on_interaction(inter: discord.Interaction):
         except Exception as e:
             logging.exception("소그룹 버튼 처리 실패")
             return await safe_send(inter, f"처리 중 오류가 났어요: {str(e)[:150]}")
+    if cid == cool.PV_NEW:  # 비공개 대화 채널에 고정된 [🔒 비공개 그룹방 만들기]
+        try:
+            return await pv_start(inter)
+        except Exception as e:
+            logging.exception("비공개 그룹방 버튼 처리 실패")
+            return await safe_send(inter, f"처리 중 오류가 났어요: {str(e)[:150]}")
     if cid.startswith("hc:ok:"):  # 혼테일 출발 알림의 [✅ 이 멤버로 확정]
         if not set(CFG.get("staff_role_ids") or []) & set(roles_of(inter)):
             return await inter.response.send_message("운영진만 확정할 수 있어요.", ephemeral=True)
@@ -1083,6 +1143,7 @@ async def on_ready():
     if not PANELS_DONE:  # 반영 때 1번: 기존 비공개 대화의 버튼 줄을 새 버튼으로
         PANELS_DONE = True
         await bg(cool.tt_refresh_panels, CFG, str(client.user.id))
+        await bg(cool.pv_ensure_panel, CFG, str(client.user.id))  # 비공개 대화 채널의 [🔒 비공개 그룹방 만들기] (있으면 재사용)
 
 
 PANELS_DONE = False

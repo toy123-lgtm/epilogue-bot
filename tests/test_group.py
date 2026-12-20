@@ -223,7 +223,7 @@ class PickViewTest(unittest.TestCase):
         self.assertEqual([c["custom_id"] for r in rows[1:] for c in r["components"]], [f"gp:go:{t}:zakum", f"gp:pv:{t}"])
         t = self.live.new_pick("1", ["2"], "pv", "zakum")
         rows = self.comps(t)
-        self.assertEqual([c["custom_id"] for r in rows[1:] for c in r["components"]], [f"gp:pv:{t}"])
+        self.assertEqual([c["custom_id"] for r in rows[1:] for c in r["components"]], [f"gp:pv:{t}", f"gp:pvn:{t}"])
         t = self.live.new_pick("1", ["2"], "xd")
         rows = self.comps(t)
         self.assertTrue(all(c["custom_id"].startswith(f"gp:xd:{t}:") for r in rows[1:] for c in r["components"]))
@@ -283,3 +283,72 @@ class NoForumTest(unittest.TestCase):
         self.assertIn("grp:pv", ids)
         with FakeDiscord():  # 포럼 글이 없어도 비공개 대화는 만들어짐
             self.assertIn("만들었어요", cool.pick_private(cfg, "4", ["5"], me="999"))
+
+
+class PvPanelTest(unittest.TestCase):
+    """비공개 대화 채널의 [🔒 비공개 그룹방 만들기] 안내: 없으면 1번 올려 고정, 있으면 재사용(중복 없음)."""
+    CFG = dict(CFG, thread_tools={"panel_parent_ids": ["300"]})
+
+    def run_with(self, state, pins=(), saved_exists=True, pins_fail=False):
+        calls = []
+
+        def api(method, path, body=None, **kw):
+            calls.append((method, path, body))
+            if method == "GET" and path.endswith("/pins"):
+                if pins_fail:
+                    raise RuntimeError("GET -> 403")
+                return list(pins)
+            if method == "GET" and "/messages/" in path:
+                if not saved_exists:
+                    raise RuntimeError("GET -> 404")
+                return {"id": path.rsplit("/", 1)[1]}
+            if method == "GET":
+                return []
+            if method == "POST":
+                return {"id": "M1"}
+            return {}
+        with mock.patch.object(bot, "api", api), mock.patch.object(bot, "thread_call", api), \
+                mock.patch.object(bot, "DRY", False), mock.patch.object(bot, "log", lambda *a: None), \
+                mock.patch.object(bot, "load_state", lambda: state), mock.patch.object(bot, "save_state", lambda s: None):
+            res = cool.pv_ensure_panel(self.CFG, "999")
+        return res, calls
+
+    def posts(self, calls):
+        return [b for m, p, b in calls if m == "POST" and p == "/channels/300/messages"]
+
+    def test_posts_and_pins_once(self):
+        st = {}
+        res, calls = self.run_with(st)
+        self.assertEqual(res, "posted")
+        body = self.posts(calls)[0]
+        self.assertEqual(body["flags"], cool.SILENT)
+        self.assertEqual(body["components"][0]["components"][0]["custom_id"], "pv:new")
+        self.assertIn(("PUT", "/channels/300/pins/M1", None), calls)
+        self.assertEqual(st["group"]["private_panel"], {"ch": "300", "mid": "M1"})
+        res, calls = self.run_with(st)  # 다시 켜도 새로 안 올림
+        self.assertEqual(res, "updated")
+        self.assertEqual(self.posts(calls), [])
+
+    def test_finds_pinned_panel_when_state_lost(self):
+        pin = {"id": "P", "author": {"id": "999"}, "components": [{"components": [{"custom_id": "pv:new"}]}]}
+        st = {}
+        res, calls = self.run_with(st, pins=[pin])
+        self.assertEqual(res, "updated")
+        self.assertEqual(self.posts(calls), [])
+        self.assertEqual(st["group"]["private_panel"]["mid"], "P")
+
+    def test_deleted_saved_message_reposts(self):
+        st = {"group": {"private_panel": {"ch": "300", "mid": "OLD"}}}
+        res, calls = self.run_with(st, saved_exists=False)
+        self.assertEqual(res, "posted")
+        self.assertEqual(st["group"]["private_panel"]["mid"], "M1")
+
+    def test_pins_unreadable_does_not_post(self):
+        res, calls = self.run_with({}, pins_fail=True)
+        self.assertIsNone(res)
+        self.assertEqual(self.posts(calls), [])
+
+    def test_off(self):
+        cfg = dict(self.CFG, group=dict(CFG["group"], private_panel=False))
+        self.assertIsNone(cool.pv_ensure_panel(cfg, "999"))
+        self.assertIsNone(cool.pv_ensure_panel(dict(CFG, group={}, thread_tools={}), "999"))
