@@ -282,7 +282,7 @@ def card(cfg, pid, p):
             {"type": 2, "style": 2, "custom_id": f"raid:add:{pid}", "label": "인원 추가", "emoji": {"name": "➕"}}]})
         if p.get("parent") and not p.get("room"):  # 파티 스레드: 파티원 한 번에 부르기 (대화방엔 위 버튼 줄에 이미 있음)
             rows[1]["components"] += [{"type": 2, "style": 2, "custom_id": "tt:tag", "label": "멤버 전체 태그",
-                                       "emoji": {"name": "📣"}}, CLOSE]
+                                       "emoji": {"name": "📣"}}, RENAME, CLOSE]
     return {"content": body[:1990], "components": rows, "allowed_mentions": {"parse": []}}
 
 
@@ -613,7 +613,7 @@ def _edit_card(cfg, pid, p):
             bot.log(f"카드 수정 실패 ({str(e)[:80]})")
 
 
-CARD_V = 2  # 카드 버튼 줄이 바뀔 때 올림 (📣·📁 추가 = 2)
+CARD_V = 3  # 카드 버튼 줄이 바뀔 때 올림 (📣·📁 추가 = 2, ✏️ 이름 바꾸기 추가 = 3)
 
 
 def refresh_cards(cfg):
@@ -1712,13 +1712,19 @@ def drop_check(cfg, tid, uid, roles, me=None):
 
 def rename_room(cfg, tid, uid, roles, name, me=None):
     """[✏️ 이름 바꾸기]: 만든 사람·운영진만. 앞의 🔒는 유지. 반환: 안내."""
-    ok, why = drop_check(cfg, tid, uid, roles, me)
-    if not ok:
-        return why.replace("지울 수", "바꿀 수")
+    p = _party_of(tid)
+    if p:  # 파티 스레드: 파티원·운영진 (시각을 고치면 이름이 다시 '레이드 시각 파티'로 바뀜)
+        staff = bool(set(cfg.get("staff_role_ids") or []) & set(roles or []))
+        if not (staff or in_party(p, uid)):
+            return "이 파티원이나 운영진만 이름을 바꿀 수 있어요."
+    else:
+        ok, why = drop_check(cfg, tid, uid, roles, me)
+        if not ok:
+            return why.replace("지울 수", "바꿀 수")
     name = " ".join(str(name or "").split())
     if not name:
         return "새 이름을 적어 주세요."
-    if not name.startswith("🔒"):
+    if not p and not name.startswith("🔒"):
         name = f"🔒 {name}"
     try:
         bot.thread_call(tid, "PATCH", f"/channels/{tid}", {"name": name[:100]}, wait429=False)  # 이름 변경 제한은 10분까지 걸려 기다리면 다른 버튼이 멈춤

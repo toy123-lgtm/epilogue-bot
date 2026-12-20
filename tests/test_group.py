@@ -666,3 +666,37 @@ class RefreshCardsTest(unittest.TestCase):
         ids = [c["custom_id"] for r in body["components"] for c in r["components"]]
         self.assertIn("tt:tag", ids)
         self.assertEqual(set(body), {"components"})  # 내용·멘션은 안 건드림
+
+
+class PartyRenameTest(unittest.TestCase):
+    CFG = dict(CFG, thread_tools={"panel_parent_ids": ["300"]}, staff_role_ids=["S"])
+
+    def run_rename(self, uid, roles, name="새 이름"):
+        calls = []
+        st = {"raid": {"seq": 1, "parties": {"p1": {"raid": "zakum", "at": 0, "members": ["1", "2"], "by": "1",
+                                                    "ch": "T", "parent": "55", "msg": "m"}}}}
+
+        def api(method, path, body=None, **kw):
+            calls.append((method, path, body))
+            return {}
+        with mock.patch.object(bot, "api", api), mock.patch.object(bot, "thread_call", lambda tid, *a, **k: api(*a)), \
+                mock.patch.object(bot, "DRY", False), mock.patch.object(bot, "log", lambda *a: None), \
+                mock.patch.object(bot, "load_state", lambda: st):
+            return cool.rename_room(self.CFG, "T", uid, roles, name, "999"), calls
+
+    def test_party_members_and_staff(self):
+        res, calls = self.run_rename("1", [])
+        self.assertIn("새 이름", res)
+        self.assertEqual([c for c in calls if c[0] == "PATCH"], [("PATCH", "/channels/T", {"name": "새 이름"})])  # 🔒 안 붙임
+        self.assertIn("바꿨어요", self.run_rename("9", ["S"])[0])
+        res, calls = self.run_rename("9", [])
+        self.assertIn("파티원이나 운영진", res)
+        self.assertEqual(calls, [])
+
+    def test_party_card_has_rename(self):
+        with mock.patch.object(cool, "next_at", lambda cfg, p: 0), mock.patch.object(cool, "label", lambda c, k: k), \
+                mock.patch.object(cool, "_who", lambda *a, **k: ""):
+            p = {"raid": "zakum", "at": 0, "members": ["1"], "by": "1", "ch": "9", "parent": "55"}
+            rows = cool.card({}, "p1", p)["components"]
+        self.assertIn("tt:name", [c["custom_id"] for r in rows for c in r["components"]])
+        self.assertTrue(all(len(r["components"]) <= 5 for r in rows))
