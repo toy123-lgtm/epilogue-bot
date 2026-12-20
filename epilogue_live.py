@@ -5,7 +5,7 @@
 - /미지급 : 누른 사람의 아직 못 받은/안 보낸 분배금 목록 (본인에게만 보임)
 - /기타분배: 길드대항전·네오도쿄·웨딩파퀘·기타 분배금 글을 기타-분배금 포럼에 (받을 사람 고르기 → 드랍템 입력)
 - 입장 카드 [📝 분배글 만들기] → 봇이 분배금 포럼에 글을 대신 올리고 체크리스트(글쓴이 = 누른 사람)
-- 입장 카드 [🎲 아이템 추첨] / /추첨 : 나누기 어려운 드랍템을 파티원(또는 고른 사람) 중 무작위로 뽑아 결과를 모두 보이게 게시
+- /추첨 (입장 카드의 [🎲] 버튼은 빠짐, 옛 카드에 남은 버튼은 그대로 동작) : 나누기 어려운 드랍템을 파티원(또는 고른 사람) 중 무작위로 뽑아 결과를 모두 보이게 게시
 - 레이드 입장 기록: 버튼판에서 파티 단위 기록 → 재입장 가능 시각에 채널 알림(🔔 누른 사람만 멘션, DM 없음),
   자동 갱신 주간 일정표(/일정표), /달력, /입장버튼
 - 소그룹-대화 새 글마다 봇이 [이 멤버로 입장 기록]·[이 멤버로 기타 분배글] 버튼을 자동으로 달고, 글에 태그된 사람·댓글 단 사람을 후보로 미리 채움.
@@ -789,7 +789,8 @@ class ThreadNamesModal(discord.ui.Modal):
         try:
             members = await asyncio.wait_for(fetch_all_members(inter.guild), 30)
             if not self.add:
-                inside = set(await work(cool.thread_member_ids, CFG, tid, me))
+                # 파티 스레드는 입장 기록의 파티원 기준 (스레드를 나간 사람도 기록에서 뺄 수 있게)
+                inside = set(await work(cool.party_member_ids, tid) or await work(cool.thread_member_ids, CFG, tid, me))
                 members = [m for m in members if str(m["id"]) in inside]
             ids, problems = cool.match_names(members, str(self.names.value))
         except discord.Forbidden:
@@ -799,7 +800,10 @@ class ThreadNamesModal(discord.ui.Modal):
             return await safe_send(inter, f"이름을 확인하지 못했어요: {str(e)[:120]}")
         if problems:
             return await safe_send(inter, "이름을 확인해 주세요.\n" + "\n".join(problems))
-        await reply(inter, cool.tt_add_members if self.add else cool.tt_remove_members, CFG, tid, uid, ids, me)
+        if self.add:
+            await reply(inter, cool.tt_add_members, CFG, tid, uid, ids, me)
+        else:
+            await reply(inter, cool.tt_remove_members, CFG, tid, uid, ids, me, roles_of(inter))
 
 
 class RoomNameModal(discord.ui.Modal, title="방 이름 바꾸기"):

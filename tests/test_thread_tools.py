@@ -130,12 +130,20 @@ class RemoveMembersTest(unittest.TestCase):
             self.assertIn("뺄 사람이 없어요", cool.tt_remove_members(CFG, "9", "1", ["5"], ME))
         self.assertEqual(f.deleted, [])
 
-    def test_party_thread_removes_from_record_and_thread(self):
-        parties = {"p1": {"raid": "zakum", "members": ["1", "2", "3"], "subs": ["2"], "ch": "9", "parent": "55", "msg": "m"}}
-        with Fake(["1", "2", "3"], parties=parties) as f, mock.patch.object(bot, "DRY", False), \
+    def party(self, **kw):
+        p = {"raid": "zakum", "members": ["1", "2", "3"], "by": "1", "subs": ["2"], "ch": "9", "parent": "55", "msg": "m"}
+        p.update(kw)
+        return {"p1": p}
+
+    def run_remove(self, parties, uid, ids, roles=None, thread=("1", "2", "3")):
+        with Fake(list(thread), parties=parties) as f, mock.patch.object(bot, "DRY", False), \
                 mock.patch.object(bot, "save_state", lambda s: None), mock.patch.object(cool, "refresh_board", lambda *a, **k: None), \
                 mock.patch.object(cool, "_edit_card", lambda *a, **k: None):
-            note = cool.tt_remove_members(CFG, "9", "1", ["2"], ME)
+            return cool.tt_remove_members(dict(CFG, staff_role_ids=["S"]), "9", uid, ids, ME, roles), f
+
+    def test_party_thread_removes_from_record_and_thread(self):
+        parties = self.party()
+        note, f = self.run_remove(parties, "1", ["2"])
         self.assertIn("뺐어요", note)
         self.assertEqual(parties["p1"]["members"], ["1", "3"])  # 기록(쿨타임·카드)에서도 빠짐
         self.assertEqual(parties["p1"]["out"], ["2"])
@@ -143,11 +151,32 @@ class RemoveMembersTest(unittest.TestCase):
         self.assertEqual(f.deleted, ["2"])  # 스레드에서도
 
     def test_party_cannot_remove_everyone(self):
-        parties = {"p1": {"raid": "zakum", "members": ["1", "2"], "ch": "9", "parent": "55", "msg": "m"}}
-        with Fake(["1", "2"], parties=parties) as f:
-            self.assertIn("모두 뺄 수는", cool.tt_remove_members(CFG, "9", "1", ["1", "2"], ME))
+        parties = self.party(members=["1", "2"])
+        note, f = self.run_remove(parties, "1", ["1", "2"])
+        self.assertIn("모두 뺄 수는", note)
         self.assertEqual(parties["p1"]["members"], ["1", "2"])
         self.assertEqual(f.deleted, [])
+
+    def test_party_permissions(self):  # 파티원·운영진만 (스레드에 수동으로 들어온 사람 X)
+        parties = self.party()
+        note, f = self.run_remove(parties, "9", ["2"], thread=("1", "2", "3", "9"))
+        self.assertIn("만 뺄 수", note)
+        self.assertEqual(parties["p1"]["members"], ["1", "2", "3"])
+        note, f = self.run_remove(parties, "9", ["2"], roles=["S"], thread=("1", "2", "3"))  # 스레드 밖 운영진
+        self.assertIn("뺐어요", note)
+
+    def test_party_removed_recorder_loses_credit_and_skipped_reported(self):
+        parties = self.party()
+        note, f = self.run_remove(parties, "2", ["1", "7"])
+        self.assertEqual(parties["p1"]["by"], "2")
+        self.assertIn("파티원이 아니라 건너뛰었어요", note)
+        self.assertIn("<@7>", note)
+
+    def test_party_member_ids_from_record(self):
+        parties = self.party(members=["1", "2"])
+        with Fake([], parties=parties):
+            self.assertEqual(cool.party_member_ids("9"), ["1", "2"])
+            self.assertIsNone(cool.party_member_ids("77"))
 
 
 class ButtonsTest(unittest.TestCase):
