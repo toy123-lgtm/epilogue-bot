@@ -1664,7 +1664,7 @@ def rename_room(cfg, tid, uid, roles, name, me=None):
     if not name.startswith("🔒"):
         name = f"🔒 {name}"
     try:
-        bot.thread_call(tid, "PATCH", f"/channels/{tid}", {"name": name[:100]})
+        bot.thread_call(tid, "PATCH", f"/channels/{tid}", {"name": name[:100]}, wait429=False)  # 이름 변경 제한은 10분까지 걸려 기다리면 다른 버튼이 멈춤
     except RuntimeError as e:
         bot.log(f"비공개 대화 이름 바꾸기 실패 ({str(e)[:100]})")
         if " 429 " in str(e):
