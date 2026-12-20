@@ -1611,13 +1611,14 @@ def tt_buttons(rec=False):
 
 
 DROP = {"type": 2, "style": 4, "custom_id": "tt:drop", "label": "방 삭제", "emoji": {"name": "🗑️"}}
+RENAME = {"type": 2, "style": 2, "custom_id": "tt:name", "label": "이름 바꾸기", "emoji": {"name": "✏️"}}
 
 
 def tt_panel(cfg=None):
     """버튼만 달린 짧은 안내 (비공개 대화 스레드용). 한 줄 5개 제한이라 [🗑️ 방 삭제]는 둘째 줄."""
     row = tt_buttons(rec=True)
     return {"content": "-# 🧵 이 대화용 버튼이에요.", "flags": SILENT,
-            "components": [{"type": 1, "components": row}, {"type": 1, "components": [DROP]}],
+            "components": [{"type": 1, "components": row}, {"type": 1, "components": [RENAME, DROP]}],
             "allowed_mentions": {"parse": []}}
 
 
@@ -1634,7 +1635,7 @@ def room_owner(tid):
 
 
 def drop_check(cfg, tid, uid, roles, me=None):
-    """[🗑️ 방 삭제]를 눌러도 되는지. 비공개 대화 채널 아래 스레드만, 만든 사람·운영진만. (가능 여부, 안 되면 안내)"""
+    """[🗑️ 방 삭제]·[✏️ 이름 바꾸기]를 눌러도 되는지. 비공개 대화 채널 아래 스레드만, 만든 사람·운영진만. (가능 여부, 안 되면 안내)"""
     try:
         th = bot.api("GET", f"/channels/{tid}") or {}
     except RuntimeError as e:
@@ -1650,6 +1651,26 @@ def drop_check(cfg, tid, uid, roles, me=None):
         return False, ("이 방을 만든 사람이나 운영진만 지울 수 있어요." if owner
                        else "만든 사람 기록이 없는 방이라 운영진만 지울 수 있어요.")
     return True, ""
+
+
+def rename_room(cfg, tid, uid, roles, name, me=None):
+    """[✏️ 이름 바꾸기]: 만든 사람·운영진만. 앞의 🔒는 유지. 반환: 안내."""
+    ok, why = drop_check(cfg, tid, uid, roles, me)
+    if not ok:
+        return why.replace("지울 수", "바꿀 수")
+    name = " ".join(str(name or "").split())
+    if not name:
+        return "새 이름을 적어 주세요."
+    if not name.startswith("🔒"):
+        name = f"🔒 {name}"
+    try:
+        bot.thread_call(tid, "PATCH", f"/channels/{tid}", {"name": name[:100]})
+    except RuntimeError as e:
+        bot.log(f"비공개 대화 이름 바꾸기 실패 ({str(e)[:100]})")
+        if " 429 " in str(e):
+            return "이름은 10분에 두 번까지만 바꿀 수 있어요 (디스코드 제한). 잠시 뒤 다시 해 주세요."
+        return "이름을 바꾸지 못했어요. 봇에 스레드 관리하기 권한이 있는지 확인해 주세요."
+    return f"이름을 **{name[:100]}**(으)로 바꿨어요."
 
 
 def drop_room(cfg, tid, uid, roles, me=None):

@@ -799,11 +799,23 @@ class ThreadNamesModal(discord.ui.Modal):
         await reply(inter, cool.tt_add_members if self.add else cool.tt_remove_members, CFG, tid, uid, ids, me)
 
 
+class RoomNameModal(discord.ui.Modal, title="방 이름 바꾸기"):
+    name = discord.ui.TextInput(label="새 이름", placeholder="예: 토요일 자쿰 파티", max_length=90)
+
+    async def on_submit(self, inter):
+        await inter.response.defer(ephemeral=True, thinking=True)
+        note = await work(cool.rename_room, CFG, str(inter.channel_id), str(inter.user.id), roles_of(inter),
+                          str(self.name.value), str(client.user.id))
+        await inter.followup.send(note, ephemeral=True, allowed_mentions=NONE)
+
+
 async def on_thread_tool(inter, cid):
     """[📣 멤버 전체 태그]·[➕ 멤버 추가] (tt:). 대상 스레드 = 버튼이 달린 채널. 권한은 config thread_tools.who (기본 스레드 멤버만)."""
     uid, tid, me = str(inter.user.id), str(inter.channel_id), str(client.user.id)
     if cid == "tt:dist":
         return await dist_ui.start(inter)
+    if cid == "tt:name":  # [✏️ 이름 바꾸기]: 입력창은 바로 열고, 권한은 제출 때 확인
+        return await inter.response.send_modal(RoomNameModal())
     if cid == "tt:drop":  # [🗑️ 방 삭제]: 권한 확인 후 한 번 더 묻기
         await inter.response.defer(ephemeral=True, thinking=True)
         ok, why = await work(cool.drop_check, CFG, tid, uid, roles_of(inter), me)

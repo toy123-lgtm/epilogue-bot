@@ -437,7 +437,15 @@ class DropRoomTest(unittest.TestCase):
     def test_panel_has_drop_row(self):
         comps = cool.tt_panel()["components"]
         self.assertEqual(len(comps[0]["components"]), 5)
-        self.assertEqual(comps[1]["components"][0]["custom_id"], "tt:drop")
+        self.assertEqual([c["custom_id"] for c in comps[1]["components"]], ["tt:name", "tt:drop"])
+
+    def test_rename(self):
+        st = {"group": {"rooms": {"T": "4"}}}
+        res, calls = self.run_with(st, cool.rename_room, self.CFG, "T", "4", [], "  토요일   자쿰 ", "999")
+        self.assertIn("🔒 토요일 자쿰", res)
+        res, calls = self.run_with(st, cool.rename_room, self.CFG, "T", "5", [], "남의 방", "999")
+        self.assertIn("바꿀 수", res)
+        self.assertNotIn(("PATCH", "/channels/T"), calls)
 
     def test_creator_saved_on_open(self):
         with FakeDiscord() as f:
