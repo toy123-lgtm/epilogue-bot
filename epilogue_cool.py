@@ -280,6 +280,9 @@ def card(cfg, pid, p):
         rows.append({"type": 1, "components": [  # 한 줄에 버튼 5개까지라 둘째 줄
             {"type": 2, "style": 2, "custom_id": f"raid:draw:{pid}", "label": "아이템 추첨", "emoji": {"name": "🎲"}},
             {"type": 2, "style": 2, "custom_id": f"raid:add:{pid}", "label": "인원 추가", "emoji": {"name": "➕"}}]})
+        if p.get("parent") and not p.get("room"):  # 파티 스레드: 파티원 한 번에 부르기 (대화방엔 위 버튼 줄에 이미 있음)
+            rows[1]["components"].append({"type": 2, "style": 2, "custom_id": "tt:tag", "label": "멤버 전체 태그",
+                                          "emoji": {"name": "📣"}})
     return {"content": body[:1990], "components": rows, "allowed_mentions": {"parse": []}}
 
 
@@ -387,8 +390,9 @@ def left(ms):
 
 # ---------- 기록 ----------
 
-def record(cfg, key, by, members, ch, at_text=None, now=None, src=None):
-    """파티 입장 기록 + 채널에 카드 게시. (성공 여부, 누른 사람에게만 보일 안내)"""
+def record(cfg, key, by, members, ch, at_text=None, now=None, src=None, room_parent=None):
+    """파티 입장 기록 + 채널에 카드 게시. (성공 여부, 누른 사람에게만 보일 안내)
+    room_parent: ch가 비공개 대화방(스레드)이면 그 부모 채널 — 새 파티 스레드를 만들지 않고 카드를 그 방에 올림(방 하나로 합침)."""
     if key not in active(cfg):
         return False, "모르는 레이드예요."
     now = now or now_ms()
@@ -403,8 +407,14 @@ def record(cfg, key, by, members, ch, at_text=None, now=None, src=None):
     ch = str(ch)
     for q in r["parties"].values():  # 파티 스레드 안(알림의 버튼 등)에서 기록하면 원래 채널에 새 스레드
         if q.get("ch") == ch and q.get("parent"):
-            ch = q["parent"]
+            if q.get("room"):  # 대화방 안의 알림·카드 버튼으로 다시 기록: 그 방에 그대로
+                room_parent = room_parent or q["parent"]
+            else:
+                ch = q["parent"]
             break
+    if room_parent and members == "all":  # 길드 전체 레이드는 모두 보이는 기록 채널에
+        ch = str(cfg.get("group", {}).get("record_channel_id") or ch)
+        room_parent = None
     dup = clash(cfg, r["parties"], key, members, at)
     if dup:
         return False, dup
@@ -413,21 +423,24 @@ def record(cfg, key, by, members, ch, at_text=None, now=None, src=None):
     p = {"raid": key, "at": at, "members": members, "by": str(by), "subs": [], "ch": str(ch), "sent": False}
     if src:
         p["src"] = str(src)  # 소그룹-대화 글: 분배가 끝나면 같이 보관
+    if room_parent and members != "all":
+        p["parent"], p["room"] = str(room_parent), True  # 카드가 비공개 대화방 안에 있음 (방은 기록과 별개로 남김)
     r["parties"][pid] = p
     track(st, "record", [by] + ([] if members == "all" else members), key, now, actor=by)
     if not bot.DRY:
-        if members != "all" and conf(cfg)[0].get("private_threads", True):
+        if not p.get("room") and members != "all" and conf(cfg)[0].get("private_threads", True):
             tid = party_thread(cfg, key, at, members, ch)
             if tid:
                 p["ch"], p["parent"] = tid, ch
-        msg = bot.api("POST", f"/channels/{p['ch']}/messages", card(cfg, pid, p))
+        msg = bot.thread_call(p["ch"], "POST", f"/channels/{p['ch']}/messages", card(cfg, pid, p))
         p["msg"] = msg["id"]
         if p.get("parent"):  # 카드를 먼저 올리고 사람을 넣어야 카드 알림이 안 감
             quiet_add(p["ch"], members)
     bot.save_state(st)
     refresh_board(cfg, now=now)
     bot.log(f"레이드 기록: {key}")
-    where = f"\n카드는 파티원만 보이는 <#{p['ch']}> 스레드에 올렸어요." if p.get("parent") else ""
+    where = ("\n카드는 이 대화방에 올렸어요." if p.get("room")
+             else f"\n카드는 파티원만 보이는 <#{p['ch']}> 스레드에 올렸어요." if p.get("parent") else "")
     return True, (f"{label(cfg, key)} 기록했어요. 다시 입장 가능: **{when(next_at(cfg, p))}부터**{where}\n"
                   "-# 알림이 필요하면 카드에서 🔔 알림 받기를 눌러 주세요.")
 
@@ -645,7 +658,7 @@ def _retitle(cfg, p):
         return True
     ok = True
     items = []
-    if p.get("parent") and p.get("ch"):
+    if p.get("parent") and p.get("ch") and not p.get("room"):  # 대화방 이름은 사람이 정한 그대로
         items.append((p["ch"], f"{label(cfg, p['raid'])} {when(p['at'])} 파티"))
     if p.get("post"):
         items.append((p["post"], f"{label(cfg, p['raid'])} {when(p['at'])} 분배"))
@@ -742,8 +755,9 @@ def add_members(cfg, pid, uid, roles, ids, now=None):
 
 
 def _remove_card(p):
-    """기록이 지워진 뒤(저장 먼저) 카드 정리. 파티 스레드면 스레드째 삭제, 안 되면(권한 등) 카드만 지우고 스레드 보관."""
-    if p.get("parent"):
+    """기록이 지워진 뒤(저장 먼저) 카드 정리. 파티 스레드면 스레드째 삭제, 안 되면(권한 등) 카드만 지우고 스레드 보관.
+    비공개 대화방 안의 카드면 카드만 지움 (방은 대화용이라 남김)."""
+    if p.get("parent") and not p.get("room"):
         try:
             bot.api("DELETE", f"/channels/{p['ch']}")
             return
@@ -753,7 +767,7 @@ def _remove_card(p):
         return
     try:
         bot.thread_call(p["ch"], "DELETE", f"/channels/{p['ch']}/messages/{p['msg']}")
-        if p.get("parent"):
+        if p.get("parent") and not p.get("room"):
             bot.api("PATCH", f"/channels/{p['ch']}", {"archived": True})
     except RuntimeError:
         pass
@@ -1611,13 +1625,14 @@ def tt_buttons(rec=False):
 
 
 DROP = {"type": 2, "style": 4, "custom_id": "tt:drop", "label": "방 삭제", "emoji": {"name": "🗑️"}}
+RENAME = {"type": 2, "style": 2, "custom_id": "tt:name", "label": "이름 바꾸기", "emoji": {"name": "✏️"}}
 
 
 def tt_panel(cfg=None):
     """버튼만 달린 짧은 안내 (비공개 대화 스레드용). 한 줄 5개 제한이라 [🗑️ 방 삭제]는 둘째 줄."""
     row = tt_buttons(rec=True)
     return {"content": "-# 🧵 이 대화용 버튼이에요.", "flags": SILENT,
-            "components": [{"type": 1, "components": row}, {"type": 1, "components": [DROP]}],
+            "components": [{"type": 1, "components": row}, {"type": 1, "components": [RENAME, DROP]}],
             "allowed_mentions": {"parse": []}}
 
 
@@ -1630,11 +1645,19 @@ def room_owner(tid):
         th = bot.api("GET", f"/channels/{tid}") or {}
     except RuntimeError:
         return None
-    return str(th.get("owner_id") or "") or None
+    owner = str(th.get("owner_id") or "") or None
+    try:  # 기록 전에 봇이 만든 방: 처음 메시지 중 '<@id>님이 비공개 대화를 열었어요'로 찾음
+        for m in bot.api("GET", f"/channels/{tid}/messages?after=0&limit=20") or []:
+            got = re.match(r"<@!?(\d+)>님이 비공개 대화를 열었어요", m.get("content") or "")
+            if got and str((m.get("author") or {}).get("id")) == owner:
+                return got.group(1)
+    except RuntimeError:
+        pass
+    return owner
 
 
 def drop_check(cfg, tid, uid, roles, me=None):
-    """[🗑️ 방 삭제]를 눌러도 되는지. 비공개 대화 채널 아래 스레드만, 만든 사람·운영진만. (가능 여부, 안 되면 안내)"""
+    """[🗑️ 방 삭제]·[✏️ 이름 바꾸기]를 눌러도 되는지. 비공개 대화 채널 아래 스레드만, 만든 사람·운영진만. (가능 여부, 안 되면 안내)"""
     try:
         th = bot.api("GET", f"/channels/{tid}") or {}
     except RuntimeError as e:
@@ -1650,6 +1673,26 @@ def drop_check(cfg, tid, uid, roles, me=None):
         return False, ("이 방을 만든 사람이나 운영진만 지울 수 있어요." if owner
                        else "만든 사람 기록이 없는 방이라 운영진만 지울 수 있어요.")
     return True, ""
+
+
+def rename_room(cfg, tid, uid, roles, name, me=None):
+    """[✏️ 이름 바꾸기]: 만든 사람·운영진만. 앞의 🔒는 유지. 반환: 안내."""
+    ok, why = drop_check(cfg, tid, uid, roles, me)
+    if not ok:
+        return why.replace("지울 수", "바꿀 수")
+    name = " ".join(str(name or "").split())
+    if not name:
+        return "새 이름을 적어 주세요."
+    if not name.startswith("🔒"):
+        name = f"🔒 {name}"
+    try:
+        bot.thread_call(tid, "PATCH", f"/channels/{tid}", {"name": name[:100]}, wait429=False)  # 이름 변경 제한은 10분까지 걸려 기다리면 다른 버튼이 멈춤
+    except RuntimeError as e:
+        bot.log(f"비공개 대화 이름 바꾸기 실패 ({str(e)[:100]})")
+        if " 429 " in str(e):
+            return "이름은 10분에 두 번까지만 바꿀 수 있어요 (디스코드 제한). 잠시 뒤 다시 해 주세요."
+        return "이름을 바꾸지 못했어요. 봇에 스레드 관리하기 권한이 있는지 확인해 주세요."
+    return f"이름을 **{name[:100]}**(으)로 바꿨어요."
 
 
 def drop_room(cfg, tid, uid, roles, me=None):
@@ -1732,7 +1775,7 @@ def tt_post_panel(cfg, tid, body=None):
 def _party_of(tid):
     _, r = _st()
     for p in r["parties"].values():
-        if p.get("parent") and p.get("ch") == str(tid):
+        if p.get("parent") and p.get("ch") == str(tid) and not p.get("room"):  # 대화방은 파티 스레드가 아님
             return p
     return None
 

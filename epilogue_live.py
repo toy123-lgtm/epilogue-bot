@@ -725,12 +725,14 @@ async def on_group_button(inter, cid):
         ch = str(inter.channel_id)  # 파티 스레드는 이 채널 아래에 만들어짐
         rec = str(CFG.get("group", {}).get("record_channel_id") or "")
         src = None
-        homes = cool.group_forums(CFG) | cool.tt_conf(CFG)["parent_ids"] | {cool.private_channel(CFG) or ""}
-        if rec and str(getattr(inter.channel, "parent_id", "") or "") in homes - {""}:
-            ch = rec  # 포럼 글·비공개 대화 안에서는 스레드를 또 만들 수 없어서 파티-공지 채널에 기록
-            src = str(inter.channel_id)  # 분배가 끝나면 이 글·대화도 같이 보관
+        parent = str(getattr(inter.channel, "parent_id", "") or "")
+        rooms = (cool.tt_conf(CFG)["parent_ids"] | {cool.private_channel(CFG) or ""}) - {""}
+        room_parent = parent if parent in rooms else None  # 비공개 대화방: 카드를 이 방에 (방 하나로 합침)
+        if not room_parent and rec and parent in cool.group_forums(CFG):
+            ch = rec  # 포럼 글 안에서는 스레드를 또 만들 수 없어서 파티-공지 채널에 기록
+            src = str(inter.channel_id)  # 분배가 끝나면 이 글도 같이 보관
         try:
-            ok, note = await work(lambda: cool.record(CFG, key, uid, st["ids"], ch, src=src))
+            ok, note = await work(lambda: cool.record(CFG, key, uid, st["ids"], ch, src=src, room_parent=room_parent))
         except Exception as e:
             logging.exception("입장 기록 실패")
             note = f"기록 중 오류가 났어요: {str(e)[:150]}"
@@ -799,11 +801,21 @@ class ThreadNamesModal(discord.ui.Modal):
         await reply(inter, cool.tt_add_members if self.add else cool.tt_remove_members, CFG, tid, uid, ids, me)
 
 
+class RoomNameModal(discord.ui.Modal, title="방 이름 바꾸기"):
+    name = discord.ui.TextInput(label="새 이름", placeholder="예: 토요일 자쿰 파티", max_length=90)
+
+    async def on_submit(self, inter):
+        await reply(inter, cool.rename_room, CFG, str(inter.channel_id), str(inter.user.id), roles_of(inter),
+                    str(self.name.value), str(client.user.id))
+
+
 async def on_thread_tool(inter, cid):
     """[📣 멤버 전체 태그]·[➕ 멤버 추가] (tt:). 대상 스레드 = 버튼이 달린 채널. 권한은 config thread_tools.who (기본 스레드 멤버만)."""
     uid, tid, me = str(inter.user.id), str(inter.channel_id), str(client.user.id)
     if cid == "tt:dist":
         return await dist_ui.start(inter)
+    if cid == "tt:name":  # [✏️ 이름 바꾸기]: 입력창은 바로 열고, 권한은 제출 때 확인
+        return await inter.response.send_modal(RoomNameModal())
     if cid == "tt:drop":  # [🗑️ 방 삭제]: 권한 확인 후 한 번 더 묻기
         await inter.response.defer(ephemeral=True, thinking=True)
         ok, why = await work(cool.drop_check, CFG, tid, uid, roles_of(inter), me)
@@ -811,7 +823,7 @@ async def on_thread_tool(inter, cid):
             return await inter.followup.send(why, ephemeral=True)
         v = discord.ui.View(timeout=None)
         v.add_item(discord.ui.Button(label="정말 삭제", emoji="🗑️", style=discord.ButtonStyle.danger, custom_id="tt:dropok"))
-        return await inter.followup.send("이 방과 대화 내용이 모두 사라져요. 되돌릴 수 없어요. 지울까요?", view=v, ephemeral=True)
+        return await inter.followup.send("이 방과 대화 내용이 모두 사라져요. 이 방에서 한 입장 기록도 같이 지워져요. 되돌릴 수 없어요. 지울까요?", view=v, ephemeral=True)
     if cid == "tt:dropok":
         await inter.response.edit_message(content="지우는 중…", view=None)
         note = await work(cool.drop_room, CFG, tid, uid, roles_of(inter), me)

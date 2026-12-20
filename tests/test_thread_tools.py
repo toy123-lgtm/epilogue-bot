@@ -146,7 +146,9 @@ class ButtonsTest(unittest.TestCase):
                 mock.patch.object(cool, "_who", lambda *a, **k: ""):
             p = {"raid": "zakum", "at": 0, "members": ["1"], "by": "1", "ch": "9", "parent": "55"}
             rows = cool.card({}, "p1", p)["components"]
-            self.assertNotIn("tt:tag", [c["custom_id"] for r in rows for c in r["components"]])  # 파티 스레드 카드엔 없음
+            self.assertIn("tt:tag", [c["custom_id"] for r in rows for c in r["components"]])  # 파티 스레드: 📣 (토이 12/20)
+            room = cool.card({}, "p1", dict(p, room=True))["components"]
+            self.assertNotIn("tt:tag", [c["custom_id"] for r in room for c in r["components"]])  # 대화방엔 버튼 줄에 이미 있음
         self.assertTrue(all(len(r["components"]) <= 5 for r in rows))
 
     def test_conf_default_members(self):
