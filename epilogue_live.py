@@ -1194,7 +1194,14 @@ async def on_ready():
     if not PANELS_DONE:  # 반영 때 1번: 기존 비공개 대화의 버튼 줄을 새 버튼으로
         PANELS_DONE = True
         await bg(cool.tt_refresh_panels, CFG, str(client.user.id))
-        await bg(cool.pv_ensure_panel, CFG, str(client.user.id))  # 비공개 대화 채널의 [🔒 비공개 그룹방 만들기] (있으면 재사용)
+        try:
+            await bg(cool.pv_ensure_panel, CFG, str(client.user.id))
+        except Exception:
+            logging.exception("비공개 그룹방 안내 확인 실패")
+        try:  # 이미 올라간 파티 카드에도 새 버튼(📣·📁), 버전이 바뀐 뒤 처음 켤 때 1번
+            await bg(cool.refresh_cards, CFG)
+        except Exception:
+            logging.exception("파티 카드 버튼 갱신 실패")  # 비공개 대화 채널의 [🔒 비공개 그룹방 만들기] (있으면 재사용)
 
 
 PANELS_DONE = False

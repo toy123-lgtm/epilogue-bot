@@ -628,3 +628,41 @@ class ClosePromptTest(unittest.TestCase):
             ids = [c["custom_id"] for r in cool.card({}, "p1", p)["components"] for c in r["components"]]
         self.assertIn("tt:close", ids)
         self.assertIn("tt:tag", ids)
+
+
+class RefreshCardsTest(unittest.TestCase):
+    def test_old_cards_get_new_buttons_and_archived_skipped(self):
+        calls = []
+
+        def api(method, path, body=None, **kw):
+            calls.append((method, path, body))
+            if path.endswith("/messages/m2"):
+                raise RuntimeError("PATCH -> 400 50083 archived")
+            return {}
+        st = {"raid": {"seq": 3, "parties": {
+            "p1": {"raid": "zakum", "at": 0, "members": ["1"], "by": "1", "ch": "T1", "parent": "55", "msg": "m1"},
+            "p2": {"raid": "zakum", "at": 0, "members": ["1"], "by": "1", "ch": "T2", "parent": "55", "msg": "m2"},
+            "p3": {"raid": "zakum", "at": 0, "members": ["1"], "by": "1", "ch": "T3", "parent": "55"}}}}
+        saved = []
+        with mock.patch.object(bot, "api", api), mock.patch.object(bot, "DRY", False), \
+                mock.patch.object(bot, "log", lambda *a: None), mock.patch.object(bot, "load_state", lambda: st), \
+                mock.patch.object(cool, "next_at", lambda cfg, p: cool.now_ms()), mock.patch.object(cool, "label", lambda c, k: k), \
+                mock.patch.object(cool, "_who", lambda *a, **k: ""), mock.patch.object(bot, "save_state", saved.append):
+            self.assertEqual(cool.refresh_cards({}), 1)
+            self.assertEqual(st["group"]["cards_v"], cool.CARD_V)
+            calls.clear()
+            self.assertEqual(cool.refresh_cards({}), 0)  # 다시 켜도 또 안 함
+            self.assertEqual(calls, [])
+        body = None
+        calls[:] = []
+        with mock.patch.object(bot, "api", lambda m, p, b=None, **k: calls.append((m, p, b)) or {}), \
+                mock.patch.object(bot, "DRY", False), mock.patch.object(bot, "log", lambda *a: None), \
+                mock.patch.object(bot, "load_state", lambda: st), mock.patch.object(bot, "save_state", saved.append), \
+                mock.patch.object(cool, "next_at", lambda cfg, p: cool.now_ms()), mock.patch.object(cool, "label", lambda c, k: k), \
+                mock.patch.object(cool, "_who", lambda *a, **k: ""):
+            st["group"]["cards_v"] = 0
+            cool.refresh_cards({})
+        body = [c for c in calls if c[0] == "PATCH"][0][2]
+        ids = [c["custom_id"] for r in body["components"] for c in r["components"]]
+        self.assertIn("tt:tag", ids)
+        self.assertEqual(set(body), {"components"})  # 내용·멘션은 안 건드림
