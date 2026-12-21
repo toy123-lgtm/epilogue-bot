@@ -232,7 +232,9 @@ def verify(cfg):
                         api("PUT", f"/guilds/{g}/members/{author['id']}/roles/{add}",
                             reason="에필로그 가입 인증 승인")
                     granted += 1
-                    events.append(f"{name} <@{author['id']}> ({author['username']}) 역할 지급 <@&{add}> · 승인 <@{approver['id']}>")
+                    # 가입자 멘션(<@id>)은 상대가 아직 클라이언트에 캐시되지 않으면 '알수없는-사용자'로 보이므로 글자로 표기
+                    nick = target.get("nick") or (target.get("user") or {}).get("global_name") or author.get("global_name") or author["username"]
+                    events.append(f"{name} **{nick}** (`{author['username']}`) 역할 지급 <@&{add}> · 승인 <@{approver['id']}>")
                 for rid in remove:
                     log(f"{author['id']}: 역할 {rid} 회수")
                     if not DRY:
