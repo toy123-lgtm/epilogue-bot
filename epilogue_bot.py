@@ -1218,17 +1218,21 @@ def find_poll(cfg, ch):
     return polls[0] if polls else None
 
 
+def chan_key(s):
+    """채널 이름 비교용: 이모지·공백·하이픈·밑줄·기호를 모두 없애고 소문자로 (글자·숫자만 남김)."""
+    return "".join(ch for ch in (s or "") if ch.isalnum()).lower()
+
+
 def poll_channel(cfg):
     pc = cfg.get("poll", {})
     if pc.get("channel_id"):
-        return pc["channel_id"]
+        return str(pc["channel_id"])
     key = pc.get("channel_name", "일정-신청")
+    k = chan_key(key)
     chans = api("GET", f"/guilds/{cfg['guild_id']}/channels") or []
-    hit = [c for c in chans if c.get("type") == 0 and key in c.get("name", "")]
-    if len(hit) > 1:  # 이름이 정확히 같은 채널이 하나면 그쪽을 씀 (예: '일정-신청-로그'와 구분)
-        exact = [c for c in hit if c.get("name") == key]
-        if len(exact) == 1:
-            hit = exact
+    texts = [c for c in chans if c.get("type") in (0, 5)]  # 일반·공지 채널
+    exact = [c for c in texts if chan_key(c.get("name")) == k]
+    hit = exact or [c for c in texts if k and k in chan_key(c.get("name"))]
     if len(hit) != 1:
         names = ", ".join(f"{c['name']}({c['id']})" for c in hit)
         raise RuntimeError(f"투표 채널 '{key}'을(를) {len(hit)}개 찾음: {names}. 설정의 poll.channel_id를 지정해 주세요.")
