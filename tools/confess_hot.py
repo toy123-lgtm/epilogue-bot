@@ -59,8 +59,11 @@ def members(cfg):
         after = b[-1]["user"]["id"]
 
 
-def top_writer(cfg, month, names):
-    """이달 최다 작성자 상위 5명 출력(글 번호·내용과 연결 안 함). 서버의 작성자 기록은 보관 기간(30일) 안의 글만 있음."""
+TEST_RE = re.compile(r"^\s*(test|testing|테스트|ㅌㅅㅌ|ㅅㅌ)[\s\d!.~?ㅋ]*$", re.I)
+
+
+def top_writer(cfg, month, names, present):
+    """이달 최다 작성자 상위 8명 출력(글 번호·내용과 연결 안 함). 서버의 작성자 기록은 보관 기간(30일) 안의 글만 있음."""
     import os
     import epilogue_confess as cf
     path = cf.state_path()
@@ -71,6 +74,7 @@ def top_writer(cfg, month, names):
     entries = (json.load(open(path, encoding="utf-8")).get("confess") or {}).get("entries") or {}
     kst = datetime.timezone(datetime.timedelta(hours=9))
     cnt = collections.Counter()
+    gone = tests = 0
     for e in entries.values():
         if e.get("st") != "posted":
             continue
@@ -78,13 +82,20 @@ def top_writer(cfg, month, names):
             continue
         if names.get(e["u"]) in extra_skip:
             continue
+        if e.get("msg") not in present:  # 채널에서 삭제된 글은 세지 않음
+            gone += 1
+            continue
+        if TEST_RE.match(e.get("text", "")):  # '테스트'·'test'만 쓴 글
+            tests += 1
+            continue
         cnt[e["u"]] += 1
-    print("\n## 최다 작성자 (지정한 이름 빼고 상위 5명, 익명 보호를 위해 비공개로 다룰 것 — 당첨자에게 먼저 개인 연락해 동의받은 뒤 공개)")
+    print("\n## 최다 작성자 (지정한 이름 빼고 상위 8명, 익명 보호를 위해 비공개로 다룰 것 — 당첨자에게 먼저 개인 연락해 동의받은 뒤 공개)")
     if not cnt:
         print("- 기록 없음")
         return
-    for u, c in cnt.most_common(5):
+    for u, c in cnt.most_common(8):
         print(f"- {names.get(u, u)}: {c}건")
+    print(f"- 삭제돼 제외한 글 {gone}개, 테스트 글 제외 {tests}개")
     print("- 서버 기록은 최근 30일치만 남아 있어 그 이전 글은 집계되지 않아요.")
 
 
@@ -154,7 +165,7 @@ def main():
     for p in posts:
         if p["revealed"]:
             print(f"- #{p['n']} {p['when']:%m/%d %H:%M} 작성자 {p['revealed']}: {p['text'][:300]}")
-    top_writer(cfg, month, names)
+    top_writer(cfg, month, names, {m["id"] for m in msgs})
     # 작성자 없이 번호·본문만(답글은 원글 번호 표시). 3% 공개 글도 본문만. 맥락 분석용.
     with open("confess_hot_posts.md", "w", encoding="utf-8") as f:
         f.write(f"# 대나무숲 글 전체 ({label}) — 작성자 정보 없음\n")
