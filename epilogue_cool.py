@@ -2140,3 +2140,60 @@ def tt_remove_members(cfg, tid, uid, ids, me=None, roles=None):
     if bad:
         lines.append("못 뺐어요 (봇 권한 부족 등): " + " ".join(f"<@{u}>" for u in bad))
     return "\n".join(lines)
+
+
+# ---------- 📣 버튼 아래로 다시 올리기 ----------
+# 디스코드 봇은 채널 목록·사이드바에 버튼을 넣을 수 없어서, 파티 스레드·비공개 대화에서 사람 메시지가
+# 쌓이면(기본 5개) 조용해진 뒤 [📣 멤버 전체 태그] 한 줄을 맨 아래에 다시 올리고 이전 것은 지움.
+# 알림 없음(@silent, 멘션 없음), 스레드마다 항상 1개만.
+
+STICKY_ID = "tt:tag:s"
+
+
+def sticky_after(cfg):
+    """사람 메시지 몇 개가 쌓이면 다시 올릴지. 0이면 끔 (config thread_tools.sticky_after, 기본 5)."""
+    try:
+        return max(0, int((cfg.get("thread_tools") or {}).get("sticky_after", 5)))
+    except (TypeError, ValueError):
+        return 5
+
+
+def sticky_parents(cfg):
+    g = cfg.get("group", {})
+    return (tt_conf(cfg)["parent_ids"] | {private_channel(cfg) or "", str(g.get("record_channel_id") or "")}) - {""}
+
+
+def sticky_body():
+    return {"content": "", "flags": SILENT, "allowed_mentions": {"parse": []},
+            "components": [{"type": 1, "components": [
+                {"type": 2, "style": 2, "custom_id": STICKY_ID, "label": "멤버 전체 태그", "emoji": {"name": "📣"}}]}]}
+
+
+def _is_sticky(m, me):
+    return (str((m.get("author") or {}).get("id")) == str(me)
+            and any(c.get("custom_id") == STICKY_ID for r in m.get("components") or [] for c in r.get("components") or []))
+
+
+def sticky_repost(cfg, tid, me):
+    """맨 아래에 📣 한 줄을 올리고 최근 메시지 중 예전 📣 줄은 지움. 이미 맨 아래면 그대로. 반환: 새로 올렸는지."""
+    if bot.DRY:
+        return False
+    try:
+        msgs = bot.api("GET", f"/channels/{tid}/messages?limit=50") or []
+    except RuntimeError as e:
+        bot.log(f"📣 다시 올리기: 메시지 읽기 실패 ({str(e)[:80]})")
+        return False
+    if msgs and _is_sticky(msgs[0], me):  # 최신순: 이미 맨 아래
+        return False
+    try:
+        bot.thread_call(tid, "POST", f"/channels/{tid}/messages", sticky_body())
+    except RuntimeError as e:
+        bot.log(f"📣 다시 올리기 실패 ({str(e)[:80]})")
+        return False
+    for m in msgs:
+        if _is_sticky(m, me):
+            try:
+                bot.api("DELETE", f"/channels/{tid}/messages/{m['id']}")
+            except RuntimeError as e:
+                bot.log(f"예전 📣 줄 삭제 실패 ({str(e)[:80]})")
+    return True

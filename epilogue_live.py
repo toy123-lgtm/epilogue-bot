@@ -863,7 +863,7 @@ async def on_thread_tool(inter, cid):
         token = new_pick(uid, ids, "rec")
         return await inter.followup.send(pick_text(token, "🗓️ **어느 레이드에 입장했나요?**"), view=pick_view(token),
                                          ephemeral=True, allowed_mentions=NONE)
-    if cid == "tt:tag":
+    if cid in ("tt:tag", cool.STICKY_ID):  # 고정 버튼 메시지·카드·맨 아래 📣 줄
         await inter.response.defer(ephemeral=True, thinking=True)
         return await inter.followup.send(await work(cool.tag_all, CFG, tid, uid, me), ephemeral=True, allowed_mentions=NONE)
     if cid in ("tt:add", "tt:del"):
@@ -1114,12 +1114,46 @@ async def on_raw_thread_delete(ev: discord.RawThreadDeleteEvent):
         logging.exception("스레드 삭제 처리 실패")
 
 
+STICKY_QUIET_SEC = 20  # 마지막 메시지 뒤 이만큼 조용하면 📣 줄을 다시 올림 (대화 중엔 안 끼어듦)
+sticky_count = {}
+sticky_task = {}
+
+
+async def sticky_later(tid):
+    try:
+        await asyncio.sleep(STICKY_QUIET_SEC)
+    except asyncio.CancelledError:
+        return
+    sticky_task.pop(tid, None)
+    sticky_count[tid] = 0
+    try:
+        await bg(cool.sticky_repost, CFG, tid, str(client.user.id))
+    except Exception:
+        logging.exception("📣 다시 올리기 실패")
+
+
+def sticky_note(msg):
+    """파티 스레드·비공개 대화에 사람 메시지가 쌓이면 조용해진 뒤 📣 줄을 맨 아래로."""
+    ch = msg.channel
+    n = cool.sticky_after(CFG)
+    if not n or msg.author.bot or not isinstance(ch, discord.Thread) or str(ch.parent_id) not in cool.sticky_parents(CFG):
+        return
+    tid = str(ch.id)
+    sticky_count[tid] = sticky_count.get(tid, 0) + 1
+    if sticky_count[tid] < n:
+        return
+    if tid in sticky_task:
+        sticky_task[tid].cancel()
+    sticky_task[tid] = asyncio.ensure_future(sticky_later(tid))
+
+
 @client.event
 async def on_message(msg: discord.Message):
     """가입-인증 채널에 새 글이 오면 바로 안내 이모지(✅🎫⚔️)를 달러 verify 실행."""
     if str(msg.channel.id) == CFG["verify_channel_id"] and not msg.author.bot:
         pending.add("verify")
         wake.set()
+    sticky_note(msg)
 
 
 @client.event
