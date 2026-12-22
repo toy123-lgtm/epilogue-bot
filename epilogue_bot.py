@@ -11,6 +11,7 @@
   backfill = 이미 올라와 있는 미지급 글(14일 이내)에도 체크리스트 달기 (1회성)
   unpaid = 분배금 포럼의 미지급 글 목록 게시
   poll   = 일정-신청 채널에 이번 주말(금/토/일) 혼테일 참여 가능 시간 투표 게시
+  poll_remind = 투표 마감 전(수 20:00 KST 이후) 투표 글에 답글로 현황·마감 안내 1회 (개인 멘션 없음, auto에 포함)
   suggest= 최근 투표를 집계해 출발 가능 시간대를 운영진 채널에 제안 (목 17:00 KST 자동)
   check  = 투표 채널 권한 점검 (읽기만 함)
   remind = 목요일 제안의 출발 시간대 3시간 전, 그 시간대 투표자에게 일정-신청 채널에서 알림 (auto에 포함)
@@ -1225,6 +1226,9 @@ def chan_key(s):
     return "".join(ch for ch in (s or "") if ch.isalnum()).lower()
 
 
+POLL_REMIND_MARK = "⏰ **투표 마감 안내**"
+
+
 def poll_channel(cfg):
     pc = cfg.get("poll", {})
     if pc.get("channel_id"):
@@ -1239,6 +1243,58 @@ def poll_channel(cfg):
         names = ", ".join(f"{c['name']}({c['id']})" for c in hit)
         raise RuntimeError(f"투표 채널 '{key}'을(를) {len(hit)}개 찾음: {names}. 설정의 poll.channel_id를 지정해 주세요.")
     return hit[0]["id"]
+
+
+def poll_remind(cfg):
+    """투표 마감 전에 투표 글에 답글로 참여 현황(투표한 사람 수)과 마감 시각을 안내.
+    개인 멘션은 하지 않고(압박 방지), 같은 투표에는 한 번만 올림."""
+    from datetime import datetime, timezone
+    rc = cfg.get("poll_remind", {})
+    saved = load_state().get("poll_message")
+    if not saved:
+        log("poll_remind: 봇이 올린 투표 기록이 없어 건너뜀")
+        return
+    ch, mid = saved["channel_id"], saved["id"]
+    if load_state().get("poll_remind_for") == mid:
+        log("poll_remind: 이 투표에는 이미 안내함")
+        return
+    m = api("GET", f"/channels/{ch}/messages/{mid}")
+    poll_obj = (m or {}).get("poll")
+    if not poll_obj:
+        log("poll_remind: 투표 글을 찾지 못해 건너뜀")
+        return
+    exp = poll_obj.get("expiry")
+    exp_dt = datetime.fromisoformat(exp.replace("Z", "+00:00")) if exp else None
+    if exp_dt and exp_dt <= datetime.now(timezone.utc):
+        log("poll_remind: 투표가 이미 마감돼 건너뜀")
+        return
+    voters = set()
+    for a in poll_obj.get("answers", []):
+        after = None
+        while True:
+            q = "?limit=100" + (f"&after={after}" if after else "")
+            page = (api("GET", f"/channels/{ch}/polls/{mid}/answers/{a['answer_id']}{q}") or {}).get("users", [])
+            voters.update(u["id"] for u in page if not u.get("bot"))
+            if len(page) < 100:
+                break
+            after = page[-1]["id"]
+    when = ""
+    if exp_dt:
+        from datetime import timedelta
+        k = exp_dt.astimezone(timezone(timedelta(hours=9)))
+        when = f"{'월화수목금토일'[k.weekday()]}요일 {k.hour}시"
+    text = (f"{POLL_REMIND_MARK} 이번 주말 혼테일 투표가 {when + '에 ' if when else ''}마감돼요. "
+            f"지금 {len(voters)}명이 골랐어요. 아직이라면 위 투표에서 가능한 시간대를 골라 주세요. "
+            f"(불참이면 '불참'을 골라도 되고, 안 골라도 괜찮아요)")
+    body = {"content": text, "allowed_mentions": {"parse": []},
+            "message_reference": {"message_id": mid, "channel_id": ch, "fail_if_not_exists": False}}
+    log(f"poll_remind: 투표 {len(voters)}명 -> 채널 {ch}")
+    if not DRY:
+        api("POST", f"/channels/{ch}/messages", body)
+        st = load_state()
+        st["poll_remind_for"] = mid
+        save_state(st)
+    log("poll_remind 완료")
 
 
 def suggest(cfg):
@@ -1711,6 +1767,8 @@ def posted_recently(cfg, kind, hours=20):
     try:
         if kind == "poll":
             ch, hit = poll_channel(cfg), lambda m: bool(m.get("poll"))
+        elif kind == "poll_remind":
+            ch, hit = poll_channel(cfg), lambda m: POLL_REMIND_MARK in (m.get("content") or "")
         else:
             mark = {"suggest": "**주말 혼테일 출발 제안**", "unpaid": "**분배금 미지급 현황**",
                     "autoclose_warn": "자동 완료하지 못했어요"}[kind]
@@ -1807,9 +1865,9 @@ def selftest(cfg):
 
 def main():
     from datetime import datetime, timezone
-    tasks = ("verify", "audit", "distribute", "autoclose", "archive", "distcheck", "backfill", "unpaid", "poll", "suggest", "remind", "check", "selftest", "cleanup", "auto")
+    tasks = ("verify", "audit", "distribute", "autoclose", "archive", "distcheck", "backfill", "unpaid", "poll", "poll_remind", "suggest", "remind", "check", "selftest", "cleanup", "auto")
     if len(sys.argv) < 2 or sys.argv[1] not in tasks:
-        sys.exit("사용법: python epilogue_bot.py verify|audit|distribute|unpaid|poll|suggest|remind|check|auto [config.json]")
+        sys.exit("사용법: python epilogue_bot.py verify|audit|distribute|unpaid|poll|poll_remind|suggest|remind|check|auto [config.json]")
     with open(sys.argv[2] if len(sys.argv) > 2 else "config.json", encoding="utf-8") as f:
         cfg = json.load(f)
     run_task(cfg, sys.argv[1])
@@ -1897,6 +1955,18 @@ def run_task(cfg, task, parts=None):
             st = load_state()
             st["poll_last"] = today  # 같은 날 중복 게시 방지
             save_state(st)
+    # 수요일 20:00 KST(= 11:00 UTC) 이후 ~ 목요일 17:00 KST 전: 투표 마감 안내 1회 (투표당 한 번)
+    st = load_state()
+    rem_due = (task == "auto" and cfg.get("poll_remind", {}).get("enabled", True)
+               and ((now.weekday() == 2 and now.hour >= 11) or (now.weekday() == 3 and now.hour < 8))
+               and st.get("poll_message") and st.get("poll_remind_for") != st["poll_message"]["id"])
+    if rem_due and posted_recently(cfg, "poll_remind", hours=30):
+        rem_due = False
+        if not DRY:
+            st["poll_remind_for"] = st["poll_message"]["id"]
+            save_state(st)
+    if task == "poll_remind" or rem_due:
+        run("poll_remind", poll_remind)
     # 목요일 17:00 KST(= 08:00 UTC, 투표 마감) 이후 첫 실행 때 출발 시간대 제안 1회 게시
     st = load_state()
     sug_due = (task == "auto" and cfg.get("suggest", {}).get("enabled", True)
