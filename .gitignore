@@ -1,3 +1,8 @@
 __pycache__/
 # 봇 기록(길드원 ID 포함)은 서버의 /var/lib/epilogue-bot/state.json 에만 둠. 저장소에 올리지 않음
 epilogue_state.json
+
+# 대숲 핫이슈 별칭 목록(서버 전용)
+confess_aliases.json
+confess_hot_review.md
+confess_hot_posts.md

@@ -4,7 +4,7 @@
 작성자 정보는 열지 않는다. 출력은 ① 이름별 언급 글 수 ② 실명 공개(3% 당첨) 글 ③ 검토용 파일(작성자 없음).
 
 사용: cd ~/epilogue-bot && set -a && . /etc/epilogue-bot.env && set +a \
-      && .venv/bin/python tools/confess_hot.py epilogue_config.json [YYYY-MM] [상위N] [제외할 이름,쉼표로]
+      && .venv/bin/python tools/confess_hot.py epilogue_config.json [YYYY-MM] [상위N] [제외할 이름,쉼표로] [별칭파일]
 """
 import collections
 import datetime
@@ -97,6 +97,12 @@ def main():
     msgs = fetch_messages(ch)
     for t in thread_ids(cfg, ch):
         msgs += fetch_messages(t)
+    id2n = {}
+    for m in msgs:
+        if m["author"].get("bot") and m.get("embeds"):
+            mm = NUM_RE.search(m["embeds"][0].get("title", ""))
+            if mm:
+                id2n[m["id"]] = mm.group(1)
     posts = []
     for m in msgs:
         if not m["author"].get("bot") or not m.get("embeds"):
@@ -113,14 +119,30 @@ def main():
         text = desc[:rev.start()] if rev else desc
         posts.append({"n": NUM_RE.search(title).group(1) if NUM_RE.search(title) else "?", "when": when,
                       "text": text, "revealed": names.get(rev.group(1), rev.group(1)) if rev else None,
-                      "reply": "답글" in title})
+                      "reply": "답글" in title,
+                      "parent": id2n.get((m.get("message_reference") or {}).get("message_id") or m.get("channel_id"))})
     posts.sort(key=lambda p: p["when"])
     # 이름 언급 집계: 글 하나에 같은 이름이 여러 번 나와도 1회. 2글자 미만·흔한 단어와 겹치는 이름은 수동 확인 필요.
-    uniq = {n for n in names.values() if len(n) >= 2}
+    # 별칭 파일(서버에만 두는 confess_aliases.json, 저장소에 올리지 않음): {"리스크감수": ["리감"], "새싹대장": ["새싹", "새싺"]}
+    # 별칭을 적은 이름은 본명+별칭 중 하나라도 글에 나오면 1건(한 글에서 여러 번 나와도 1건)으로 합쳐 셈.
+    alias_path = sys.argv[5] if len(sys.argv) > 5 else "confess_aliases.json"
+    try:
+        aliases = json.load(open(alias_path, encoding="utf-8"))
+    except FileNotFoundError:
+        aliases = {}
+    groups = {n: {n} for n in names.values() if len(n) >= 2}
+    for canon, al in aliases.items():
+        groups[canon] = {canon, *al} | groups.get(canon, set())
+    # 별칭이 다른 사람의 본명과 겹치면 잘못 합쳐질 수 있으니 경고
+    for canon, al in aliases.items():
+        for a in al:
+            for n in names.values():
+                if n != canon and a in n:
+                    print(f"(주의: 별칭 '{a}'가 다른 이름 '{n}'에도 들어 있어요)")
     cnt, hit = collections.Counter(), collections.defaultdict(list)
     for p in posts:
-        for n in uniq:
-            if n in p["text"]:
+        for n, words in groups.items():
+            if any(w in p["text"] for w in words):
                 cnt[n] += 1
                 hit[n].append(p)
     label = month or "전체"
@@ -133,6 +155,13 @@ def main():
         if p["revealed"]:
             print(f"- #{p['n']} {p['when']:%m/%d %H:%M} 작성자 {p['revealed']}: {p['text'][:300]}")
     top_writer(cfg, month, names)
+    # 작성자 없이 번호·본문만(답글은 원글 번호 표시). 3% 공개 글도 본문만. 맥락 분석용.
+    with open("confess_hot_posts.md", "w", encoding="utf-8") as f:
+        f.write(f"# 대나무숲 글 전체 ({label}) — 작성자 정보 없음\n")
+        for p in posts:
+            head = f"답글 #{p['n']} (원글 #{p['parent'] or '?'})" if p["reply"] else f"#{p['n']}"
+            f.write(f"\n## {head} {p['when']:%m/%d %H:%M}\n{p['text']}\n")
+    print("\n(글 전체는 confess_hot_posts.md에 저장 — 작성자 없음)")
     with open("confess_hot_review.md", "w", encoding="utf-8") as f:
         f.write(f"# 검토용 ({label}) — 작성자 정보 없음\n")
         for n, _ in cnt.most_common(topn):
