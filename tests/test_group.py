@@ -544,6 +544,35 @@ class ClosePromptTest(unittest.TestCase):
         self.assertEqual(self.run_due(st, 2 * cool.DAY + 30 * 60000), [])  # 1시간 전엔 다시 안 함
         self.assertEqual(len(self.run_due(st, 2 * cool.DAY + 2 * cool.H)), 1)
 
+    def run_keep(self, st, now, archived=True):
+        calls = []
+
+        def api(method, path, body=None, **kw):
+            calls.append((method, path, body))
+            return {"thread_metadata": {"archived": archived}} if method == "GET" else {}
+        with mock.patch.object(bot, "api", api), mock.patch.object(bot, "DRY", False), \
+                mock.patch.object(bot, "log", lambda *a: None):
+            cool.keep_open(self.CFG, st, st["raid"], now)
+        return [c for c in calls if c[0] == "PATCH"]
+
+    def test_keep_open_reopens_unpaid_thread_hourly(self):
+        st = self.state(done_at=None)
+        st["dist"]["threads"]["D"]["complete"] = False
+        self.assertEqual(self.run_keep(st, 10 * cool.DAY), [("PATCH", "/channels/T", {"archived": False})])
+        self.assertEqual(self.run_keep(st, 10 * cool.DAY + 60000), [])  # 1시간 안엔 다시 확인 안 함
+        self.assertEqual(len(self.run_keep(st, 10 * cool.DAY + 2 * cool.H)), 1)
+
+    def test_keep_open_skips_done_closed_and_open(self):
+        st = self.state(done_at=1)  # 분배 완료
+        self.assertEqual(self.run_keep(st, 10 * cool.DAY), [])
+        st = self.state(done_at=None)
+        st["dist"]["threads"]["D"]["complete"] = False
+        st["group"] = {"closed": {"T": 1}}  # 사람이 직접 닫음
+        self.assertEqual(self.run_keep(st, 10 * cool.DAY), [])
+        st = self.state(done_at=None)
+        st["dist"]["threads"]["D"]["complete"] = False
+        self.assertEqual(self.run_keep(st, 10 * cool.DAY, archived=False), [])  # 이미 열림
+
     def test_keep_delays_seven_days(self):
         st = self.state(done_at=1)
         with mock.patch.object(bot, "load_state", lambda: st), mock.patch.object(bot, "save_state", lambda s: None):

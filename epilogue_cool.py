@@ -1308,6 +1308,7 @@ def due(cfg, now=None):
     st, r = _st()
     sent = 0
     changed = close_prompts(cfg, st, r, now)
+    changed = keep_open(cfg, st, r, now) or changed
     for pid, p in list(r["parties"].items()):
         t = next_at(cfg, p)
         if now - t > 2 * DAY:  # 지난 기록 정리
@@ -1795,6 +1796,9 @@ def close_room(cfg, tid, uid, roles, me=None, prompt_mid=None):
             pass
     try:
         bot.api("PATCH", f"/channels/{tid}", {"archived": True})
+        st = bot.load_state()  # 사람이 직접 닫았으니 분배 전이어도 봇이 다시 열지 않음
+        st.setdefault("group", {}).setdefault("closed", {})[str(tid)] = now_ms()
+        bot.save_state(st)
     except RuntimeError as e:
         bot.log(f"스레드 닫기 실패 ({str(e)[:100]})")
         return "스레드를 닫지 못했어요. 봇에 스레드 관리하기 권한이 있는지 확인해 주세요."
@@ -1848,6 +1852,42 @@ def close_prompts(cfg, st, r, now):
             asks[ch] = now + H  # 실패하면 1시간 뒤 다시
         bot.save_state(st)  # 물을 때마다 바로 저장: 뒤 단계에서 오류가 나도 같은 글이 반복되지 않게
         changed = True
+    return changed
+
+
+KEEP_CHECK = H  # 보관 여부는 스레드당 1시간에 한 번만 확인
+
+
+def keep_open(cfg, st, r, now):
+    """분배가 안 끝난 파티 스레드가 디코 자동 보관(7일 무활동)으로 사라지면 조용히 다시 엶.
+    분배 완료·기록 삭제·사람이 직접 닫은 스레드는 건드리지 않음. config distribute.keep_open (기본 true).
+    상태를 바꿨으면 True."""
+    if bot.DRY or not (cfg.get("distribute") or {}).get("keep_open", True):
+        return False
+    recs = (st.get("dist") or {}).get("threads") or {}
+    g = st.setdefault("group", {})
+    seen, closed = g.setdefault("kept", {}), g.setdefault("closed", {})
+    changed, n = False, 0
+    for p in r["parties"].values():
+        ch, rec = str(p.get("ch") or ""), recs.get(str(p.get("post") or ""))
+        if not (p.get("parent") and ch and rec) or rec.get("complete") or rec.get("off"):
+            continue
+        if now - seen.get(ch, 0) < KEEP_CHECK or n >= 10:
+            continue
+        seen[ch] = now
+        changed = True
+        n += 1
+        try:
+            th = bot.api("GET", f"/channels/{ch}")
+            if th is None:
+                continue
+            if not (th.get("thread_metadata") or {}).get("archived"):
+                closed.pop(ch, None)  # 다시 열려 있음: 직접 닫은 표시 해제
+            elif ch not in closed:
+                bot.api("PATCH", f"/channels/{ch}", {"archived": False})
+                bot.log(f"{ch}: 분배 전 자동 보관된 파티 스레드 다시 열기")
+        except RuntimeError as e:
+            bot.log(f"스레드 다시 열기 실패 ({str(e)[:80]})")
     return changed
 
 
