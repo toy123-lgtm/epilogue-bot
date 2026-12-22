@@ -61,3 +61,18 @@ class StickyTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StickyAllTest(unittest.TestCase):
+    def test_only_matching_parents(self):
+        cfg = {"guild_id": "g", "group": {"record_channel_id": "8"}}
+        threads = {"threads": [{"id": "1", "parent_id": "8"}, {"id": "2", "parent_id": "99"}, {"id": "3", "parent_id": "8"}]}
+        done = []
+
+        def api(method, path, body=None, **kw):
+            return threads if path.endswith("/threads/active") else None
+        with mock.patch.object(bot, "api", api), mock.patch.object(bot, "log", lambda *a: None), \
+                mock.patch.object(bot, "DRY", False), \
+                mock.patch.object(cool, "sticky_repost", lambda c, tid, me: done.append(tid) or tid != "3"):
+            self.assertEqual(cool.sticky_all(cfg, ME), 1)
+        self.assertEqual(done, ["1", "3"])

@@ -2197,3 +2197,19 @@ def sticky_repost(cfg, tid, me):
             except RuntimeError as e:
                 bot.log(f"예전 📣 줄 삭제 실패 ({str(e)[:80]})")
     return True
+
+
+def sticky_all(cfg, me):
+    """켜질 때 1번: 열린 파티 스레드·비공개 대화 맨 아래에 📣 줄을 올림 (이미 맨 아래면 그대로, 알림 없음). 올린 개수."""
+    if bot.DRY or not sticky_after(cfg) or not cfg.get("guild_id"):
+        return 0
+    try:
+        rows = (bot.api("GET", f"/guilds/{cfg['guild_id']}/threads/active") or {}).get("threads") or []
+    except RuntimeError as e:
+        bot.log(f"열린 스레드 목록 실패 ({str(e)[:80]})")
+        return 0
+    parents = sticky_parents(cfg)
+    n = sum(1 for t in rows if str(t.get("parent_id")) in parents and sticky_repost(cfg, str(t["id"]), me))
+    if n:
+        bot.log(f"📣 줄 올림: {n}개 스레드")
+    return n
