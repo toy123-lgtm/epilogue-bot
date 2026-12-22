@@ -4,7 +4,7 @@
 작성자 정보는 열지 않는다. 출력은 ① 이름별 언급 글 수 ② 실명 공개(3% 당첨) 글 ③ 검토용 파일(작성자 없음).
 
 사용: cd ~/epilogue-bot && set -a && . /etc/epilogue-bot.env && set +a \
-      && .venv/bin/python tools/confess_hot.py epilogue_config.json [YYYY-MM] [상위N]
+      && .venv/bin/python tools/confess_hot.py epilogue_config.json [YYYY-MM] [상위N] [제외할 이름,쉼표로]
 """
 import collections
 import datetime
@@ -47,19 +47,23 @@ def thread_ids(cfg, ch):
         before = ts[-1]["thread_metadata"]["archive_timestamp"]
 
 
-def members(cfg):
+def members(cfg, staff=None):
+    """staff(set)를 주면 운영진 역할을 가진 사람 ID를 거기에 채움."""
+    sr = set(map(str, cfg.get("staff_role_ids") or []))
     out, after = {}, "0"
     while True:
         b = bot.api("GET", f"/guilds/{cfg['guild_id']}/members?limit=1000&after={after}") or []
         for m in b:
             raw = m.get("nick") or m["user"].get("global_name") or m["user"]["username"]
             out[m["user"]["id"]] = raw.split("/")[0].strip()
+            if staff is not None and sr & set(m.get("roles") or []):
+                staff.add(m["user"]["id"])
         if len(b) < 1000:
             return out
         after = b[-1]["user"]["id"]
 
 
-def top_writer(cfg, month, names):
+def top_writer(cfg, month, names, skip):
     """이달 최다 작성자 1위만 출력(글 번호·내용과 연결 안 함). 서버의 작성자 기록은 보관 기간(30일) 안의 글만 있음."""
     import os
     import epilogue_confess as cf
@@ -67,6 +71,7 @@ def top_writer(cfg, month, names):
     if not os.path.exists(path):
         print("\n## 최다 작성자: 기록 파일 없음")
         return
+    extra_skip = set(sys.argv[4].split(",")) if len(sys.argv) > 4 else set()
     entries = (json.load(open(path, encoding="utf-8")).get("confess") or {}).get("entries") or {}
     kst = datetime.timezone(datetime.timedelta(hours=9))
     cnt = collections.Counter()
@@ -75,8 +80,10 @@ def top_writer(cfg, month, names):
             continue
         if month and datetime.datetime.fromtimestamp(e["at"] / 1000, kst).strftime("%Y-%m") != month:
             continue
+        if e["u"] in skip or names.get(e["u"]) in extra_skip:
+            continue
         cnt[e["u"]] += 1
-    print("\n## 최다 작성자 (1위만, 익명 보호를 위해 비공개로 다룰 것 — 당첨자에게 먼저 개인 연락해 동의받은 뒤 공개)")
+    print("\n## 최다 작성자 (운영진·제외 이름 빼고 1위만, 익명 보호를 위해 비공개로 다룰 것 — 당첨자에게 먼저 개인 연락해 동의받은 뒤 공개)")
     if not cnt:
         print("- 기록 없음")
         return
@@ -91,7 +98,8 @@ def main():
     month = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] != "all" else None
     topn = int(sys.argv[3]) if len(sys.argv) > 3 else 10
     ch = cfg["confess"]["channel_id"]
-    names = members(cfg)
+    staff = set()
+    names = members(cfg, staff)
     msgs = fetch_messages(ch)
     for t in thread_ids(cfg, ch):
         msgs += fetch_messages(t)
@@ -130,7 +138,7 @@ def main():
     for p in posts:
         if p["revealed"]:
             print(f"- #{p['n']} {p['when']:%m/%d %H:%M} 작성자 {p['revealed']}: {p['text'][:300]}")
-    top_writer(cfg, month, names)
+    top_writer(cfg, month, names, staff)
     with open("confess_hot_review.md", "w", encoding="utf-8") as f:
         f.write(f"# 검토용 ({label}) — 작성자 정보 없음\n")
         for n, _ in cnt.most_common(topn):
