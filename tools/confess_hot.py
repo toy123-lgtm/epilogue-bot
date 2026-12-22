@@ -97,6 +97,12 @@ def main():
     msgs = fetch_messages(ch)
     for t in thread_ids(cfg, ch):
         msgs += fetch_messages(t)
+    id2n = {}
+    for m in msgs:
+        if m["author"].get("bot") and m.get("embeds"):
+            mm = NUM_RE.search(m["embeds"][0].get("title", ""))
+            if mm:
+                id2n[m["id"]] = mm.group(1)
     posts = []
     for m in msgs:
         if not m["author"].get("bot") or not m.get("embeds"):
@@ -113,7 +119,8 @@ def main():
         text = desc[:rev.start()] if rev else desc
         posts.append({"n": NUM_RE.search(title).group(1) if NUM_RE.search(title) else "?", "when": when,
                       "text": text, "revealed": names.get(rev.group(1), rev.group(1)) if rev else None,
-                      "reply": "답글" in title})
+                      "reply": "답글" in title,
+                      "parent": id2n.get((m.get("message_reference") or {}).get("message_id") or m.get("channel_id"))})
     posts.sort(key=lambda p: p["when"])
     # 이름 언급 집계: 글 하나에 같은 이름이 여러 번 나와도 1회. 2글자 미만·흔한 단어와 겹치는 이름은 수동 확인 필요.
     # 별칭 파일(서버에만 두는 confess_aliases.json, 저장소에 올리지 않음): {"리스크감수": ["리감"], "새싹대장": ["새싹", "새싺"]}
@@ -148,6 +155,13 @@ def main():
         if p["revealed"]:
             print(f"- #{p['n']} {p['when']:%m/%d %H:%M} 작성자 {p['revealed']}: {p['text'][:300]}")
     top_writer(cfg, month, names)
+    # 작성자 없이 번호·본문만(답글은 원글 번호 표시). 3% 공개 글도 본문만. 맥락 분석용.
+    with open("confess_hot_posts.md", "w", encoding="utf-8") as f:
+        f.write(f"# 대나무숲 글 전체 ({label}) — 작성자 정보 없음\n")
+        for p in posts:
+            head = f"답글 #{p['n']} (원글 #{p['parent'] or '?'})" if p["reply"] else f"#{p['n']}"
+            f.write(f"\n## {head} {p['when']:%m/%d %H:%M}\n{p['text']}\n")
+    print("\n(글 전체는 confess_hot_posts.md에 저장 — 작성자 없음)")
     with open("confess_hot_review.md", "w", encoding="utf-8") as f:
         f.write(f"# 검토용 ({label}) — 작성자 정보 없음\n")
         for n, _ in cnt.most_common(topn):
