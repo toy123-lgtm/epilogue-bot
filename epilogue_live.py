@@ -1249,7 +1249,11 @@ async def on_ready():
         try:  # 이미 올라간 파티 카드에도 새 버튼(📣·📁), 버전이 바뀐 뒤 처음 켤 때 1번
             await bg(cool.refresh_cards, CFG)
         except Exception:
-            logging.exception("파티 카드 버튼 갱신 실패")  # 비공개 대화 채널의 [🔒 비공개 그룹방 만들기] (있으면 재사용)
+            logging.exception("파티 카드 버튼 갱신 실패")
+        try:  # 열린 파티 스레드·비공개 대화 맨 아래에 📣 줄 (이미 맨 아래면 그대로)
+            await bg(cool.sticky_all, CFG, str(client.user.id))
+        except Exception:
+            logging.exception("📣 줄 올리기 실패")  # 비공개 대화 채널의 [🔒 비공개 그룹방 만들기] (있으면 재사용)
 
 
 PANELS_DONE = False
