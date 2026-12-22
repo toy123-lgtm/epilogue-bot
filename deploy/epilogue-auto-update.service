@@ -1,0 +1,8 @@
+[Unit]
+Description=에필로그 봇 자동 반영 (main 새 커밋 → update.sh, 실패 시 롤백·알림)
+
+[Service]
+Type=oneshot
+TimeoutStartSec=900
+EnvironmentFile=/etc/epilogue-bot.env
+ExecStart=/bin/bash /home/ubuntu/epilogue-bot/deploy/auto-update.sh

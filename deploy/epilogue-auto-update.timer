@@ -1,0 +1,9 @@
+[Unit]
+Description=에필로그 봇 자동 반영 5분마다
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

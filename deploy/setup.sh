@@ -19,7 +19,8 @@ fi
 sudo cp deploy/epilogue-bot.service /etc/systemd/system/
 sudo cp deploy/epilogue-watchdog.service deploy/epilogue-watchdog.timer /etc/systemd/system/
 sudo cp deploy/epilogue-backup.service deploy/epilogue-backup.timer /etc/systemd/system/
+sudo cp deploy/epilogue-auto-update.service deploy/epilogue-auto-update.timer /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable epilogue-bot
-sudo systemctl enable --now epilogue-watchdog.timer epilogue-backup.timer
+sudo systemctl enable --now epilogue-watchdog.timer epilogue-backup.timer epilogue-auto-update.timer
 echo "완료. 비밀값 입력 후: sudo systemctl restart epilogue-bot && journalctl -u epilogue-bot -f"
