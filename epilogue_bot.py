@@ -1247,7 +1247,7 @@ def poll_channel(cfg):
 
 def poll_remind(cfg):
     """투표 마감 전에 투표 글에 답글로 참여 현황(투표한 사람 수)과 마감 시각을 안내.
-    개인 멘션은 하지 않고(압박 방지), 같은 투표에는 한 번만 올림."""
+    미응답자 개별 호명은 하지 않고(압박 방지) 길드원 역할만 1회 멘션, 같은 투표에는 한 번만 올림."""
     from datetime import datetime, timezone
     rc = cfg.get("poll_remind", {})
     saved = load_state().get("poll_message")
@@ -1286,7 +1286,12 @@ def poll_remind(cfg):
     text = (f"{POLL_REMIND_MARK} 이번 주말 혼테일 투표가 {when + '에 ' if when else ''}마감돼요. "
             f"지금 {len(voters)}명이 골랐어요. 아직이라면 위 투표에서 가능한 시간대를 골라 주세요. "
             f"(불참이면 '불참'을 골라도 되고, 안 골라도 괜찮아요)")
-    body = {"content": text, "allowed_mentions": {"parse": []},
+    allowed = {"parse": []}
+    role = cfg.get("poll", {}).get("mention_role_id")
+    if rc.get("mention_role", True) and role:  # 월요일 투표와 같은 길드원 역할 1회 멘션 (개인 호명 없음)
+        text = f"<@&{role}> " + text
+        allowed["roles"] = [role]
+    body = {"content": text, "allowed_mentions": allowed,
             "message_reference": {"message_id": mid, "channel_id": ch, "fail_if_not_exists": False}}
     log(f"poll_remind: 투표 {len(voters)}명 -> 채널 {ch}")
     if not DRY:
