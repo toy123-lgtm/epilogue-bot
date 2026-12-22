@@ -60,14 +60,14 @@ def members(cfg):
 
 
 def top_writer(cfg, month, names):
-    """이달 최다 작성자 1위만 출력(글 번호·내용과 연결 안 함). 서버의 작성자 기록은 보관 기간(30일) 안의 글만 있음."""
+    """이달 최다 작성자 상위 5명 출력(글 번호·내용과 연결 안 함). 서버의 작성자 기록은 보관 기간(30일) 안의 글만 있음."""
     import os
     import epilogue_confess as cf
     path = cf.state_path()
     if not os.path.exists(path):
         print("\n## 최다 작성자: 기록 파일 없음")
         return
-    extra_skip = set(sys.argv[4].split(",")) if len(sys.argv) > 4 else set()
+    extra_skip = {x.strip() for x in sys.argv[4].split(",")} if len(sys.argv) > 4 else set()
     entries = (json.load(open(path, encoding="utf-8")).get("confess") or {}).get("entries") or {}
     kst = datetime.timezone(datetime.timedelta(hours=9))
     cnt = collections.Counter()
@@ -79,13 +79,12 @@ def top_writer(cfg, month, names):
         if names.get(e["u"]) in extra_skip:
             continue
         cnt[e["u"]] += 1
-    print("\n## 최다 작성자 (지정한 이름 빼고 1위만, 익명 보호를 위해 비공개로 다룰 것 — 당첨자에게 먼저 개인 연락해 동의받은 뒤 공개)")
+    print("\n## 최다 작성자 (지정한 이름 빼고 상위 5명, 익명 보호를 위해 비공개로 다룰 것 — 당첨자에게 먼저 개인 연락해 동의받은 뒤 공개)")
     if not cnt:
         print("- 기록 없음")
         return
-    best = cnt.most_common(1)[0][1]
-    tied = [u for u, c in cnt.items() if c == best]
-    print(f"- {names.get(tied[0], tied[0])}: {best}건" + (f" (동점 {len(tied)}명)" if len(tied) > 1 else ""))
+    for u, c in cnt.most_common(5):
+        print(f"- {names.get(u, u)}: {c}건")
     print("- 서버 기록은 최근 30일치만 남아 있어 그 이전 글은 집계되지 않아요.")
 
 
