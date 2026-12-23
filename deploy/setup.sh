@@ -25,5 +25,5 @@ sudo systemctl daemon-reload
 sudo systemctl enable epilogue-bot
 sudo systemctl enable --now epilogue-watchdog.timer epilogue-backup.timer epilogue-auto-update.timer epilogue-audit-watch.timer
 # 서버 밖 사본이 한 번도 안 갔으면 새벽까지 기다리지 않고 바로 한 번
-[ -f /var/lib/epilogue-bot/backup_offsite_ok ] || sudo systemctl start --no-block epilogue-backup || true
+[ -f /var/lib/epilogue-bot/backup_offsite_v2 ] || sudo systemctl start --no-block epilogue-backup || true
 echo "완료. 비밀값 입력 후: sudo systemctl restart epilogue-bot && journalctl -u epilogue-bot -f"

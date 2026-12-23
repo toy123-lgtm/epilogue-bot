@@ -2,7 +2,7 @@
 # 하루 1번(epilogue-backup.timer, 매일 04:10): 기록 파일을 /var/lib/epilogue-bot/backups 에 날짜별로 복사하고 14일치만 보관.
 #  - 복사본이 올바른 JSON인지 확인한 뒤에만 남김 (깨진 복사본은 버림)
 #  - 서버가 통째로 사라지는 경우 대비: state.json(입장·분배 기록)을 BACKUP_WEBHOOK 채널에 파일로 올림.
-#    BACKUP_WEBHOOK 이 없으면 ALERT_WEBHOOK 채널이 운영진 전용으로 확인될 때만 거기에 올림.
+#    BACKUP_WEBHOOK 이 없으면 ALERT_WEBHOOK 채널. 어느 쪽이든 운영진만 보는 채널로 확인될 때만 보냄.
 #    대숲 작성자 기록(confess_state.json)은 익명 보호를 위해 서버 밖으로 보내지 않음.
 #  - 백업이나 서버 밖 전송이 실패하면 ALERT_WEBHOOK(고장 알림 채널)으로 알림
 # 복구는 deploy/restore.sh 참고.
@@ -33,11 +33,13 @@ find "$B" -name '*.json' -mtime +14 -delete
 echo "백업 완료: $(ls "$B" | wc -l)개 보관"
 [ -z "$bad" ] || alert "⚠️ 에필로그 봇 기록 백업 실패:$bad (서버 기록 파일이 깨졌을 수 있어요. bash ~/epilogue-bot/deploy/restore.sh list 로 확인)"
 
-if [ -z "$URL" ] && [ -n "$ALERT" ]; then  # 따로 지정이 없으면 고장 알림 채널(운영진 전용일 때만)
-  if ${PRIVATE_CHECK_CMD:-python3 -I "$(dirname "$0")/alert_is_private.py"}; then
-    URL=$ALERT; rm -f "$D/backup_refused"
-  elif [ ! -f "$D/backup_refused" ]; then
-    alert "⚠️ 에필로그 봇 기록을 서버 밖에 백업하지 않았어요. 이 채널이 운영진 전용인지 확인되지 않았어요"
+URL=${URL:-$ALERT}  # 따로 지정이 없으면 고장 알림 채널
+if [ -n "$URL" ]; then  # 어느 채널이든 보낼 때마다 운영진 전용인지 확인. 권한이 풀리면 그날부터 안 보냄
+  if CHECK_WEBHOOK="$URL" ${PRIVATE_CHECK_CMD:-python3 -I "$(dirname "$0")/channel_is_private.py"}; then
+    rm -f "$D/backup_refused"
+  else
+    URL=""
+    [ -f "$D/backup_refused" ] || alert "⚠️ 에필로그 봇 기록을 서버 밖에 백업하지 않았어요. 백업 채널을 운영진만 볼 수 있는지 확인되지 않았어요"
     : > "$D/backup_refused"
   fi
 fi
@@ -56,9 +58,9 @@ json.dump(d,open(sys.argv[2],"w",encoding="utf-8"),ensure_ascii=False)' "$B/stat
     gzip -c "$send" > "$send.gz"; send="$send.gz"; name="$name.gz"
   fi
   watch="아직없음"; [ -f "$D/audit_watch_ok" ] && watch=$(TZ=Asia/Seoul date -d @"$(cat "$D/audit_watch_ok")" '+%m/%d %H:%M')
-  if curl -fsS -m 60 -A epilogue-ops -F "payload_json={\"content\":\"🗄️ 에필로그 봇 기록 백업 $day · 서버 설정 감시 마지막 성공 $watch\",\"allowed_mentions\":{\"parse\":[]}}" \
+  if curl -fsS -m 60 -A epilogue-ops -F "payload_json={\"content\":\"🗄️ 에필로그 봇 기록 백업 $day (대숲 기록 제외) · 서버 설정 감시 마지막 성공 $watch\",\"allowed_mentions\":{\"parse\":[]}}" \
       -F "file=@$send;filename=$name" "$URL" >/dev/null 2>&1; then
-    date +%s > "$D/backup_offsite_ok"; echo "서버 밖 사본 전송 완료"
+    date +%s > "$D/backup_offsite_ok"; : > "$D/backup_offsite_v2"; echo "서버 밖 사본 전송 완료"
   else
     alert "⚠️ 에필로그 봇 기록을 백업 채널로 보내지 못했어요 ($day). 웹훅 주소를 확인해 주세요"
   fi

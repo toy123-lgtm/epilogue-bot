@@ -147,23 +147,30 @@ class OffsiteFallbackTest(Base):
         self.assertEqual(self.backup("false"), "")
 
     def test_explicit_backup_webhook_wins(self):
-        self.assertIn("https://backup", self.backup("false", BACKUP_WEBHOOK="https://backup"))
+        self.assertIn("https://backup", self.backup("true", BACKUP_WEBHOOK="https://backup"))
+
+    def test_explicit_backup_webhook_is_checked_too(self):
+        self.assertNotIn("file=@", self.backup("false", BACKUP_WEBHOOK="https://backup"))
 
 
 class PrivateChannelTest(unittest.TestCase):
     def test_is_private(self):
         sys.path.insert(0, os.path.join(ROOT, "deploy"))
-        import alert_is_private as p
+        import channel_is_private as p
         roles = [{"id": "9", "managed": True}]
 
         def ch(*rows):
-            return {"permission_overwrites": [{"id": i, "type": 0, "allow": a, "deny": d} for i, a, d in rows]}
+            return {"permission_overwrites": [{"id": i, "type": int(i.startswith("u")), "allow": a, "deny": d}
+                                              for i, a, d in rows]}
 
         hidden = ("1", "0", str(p.VIEW))
-        ok = lambda c: p.is_private(c, roles, {"5"}, "1")
+        members = {"u1": {"roles": ["5"]}, "u2": {"roles": ["7"]}, "u3": {"roles": [], "user": {"bot": True}}}
+        ok = lambda c: p.is_private(c, roles, {"5"}, "1", members.__getitem__)
         self.assertTrue(ok(ch(hidden, ("5", str(p.VIEW), "0"), ("9", str(p.VIEW), "0"))))
         self.assertFalse(ok(ch()))
         self.assertFalse(ok(ch(hidden, ("7", str(p.VIEW), "0"))))
+        self.assertTrue(ok(ch(hidden, ("u1", str(p.VIEW), "0"), ("u3", str(p.VIEW), "0"))))
+        self.assertFalse(ok(ch(hidden, ("u2", str(p.VIEW), "0"))))  # 운영진 아닌 사람에게 따로 열어 둔 경우
 
 
 class SaveStateAtomicTest(unittest.TestCase):
