@@ -1,0 +1,9 @@
+[Unit]
+Description=에필로그 서버 설정 변경 감시 30분마다
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=30min
+
+[Install]
+WantedBy=timers.target
