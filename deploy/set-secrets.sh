@@ -7,8 +7,9 @@ ask() { local v; if [ -n "${SHOW:-}" ]; then read -r -p "$2 (건너뛰려면 Ent
 TOKEN=$(ask DISCORD_TOKEN "디스코드 봇 토큰 붙여넣기")
 ALERT=$(ask ALERT_WEBHOOK "고장 알림 웹훅 주소")
 SHEET=$(ask SHEET_WEBHOOK "출석 시트 웹 앱 주소")
-printf 'DRY_RUN=false\nEPILOGUE_STATE=/var/lib/epilogue-bot/state.json\nDISCORD_TOKEN=%s\nALERT_WEBHOOK=%s\nSHEET_WEBHOOK=%s\n' \
-  "$TOKEN" "$ALERT" "$SHEET" | sudo tee "$F" >/dev/null
+BACKUP=$(ask BACKUP_WEBHOOK "기록 백업 채널 웹훅 주소")
+printf 'DRY_RUN=false\nEPILOGUE_STATE=/var/lib/epilogue-bot/state.json\nDISCORD_TOKEN=%s\nALERT_WEBHOOK=%s\nSHEET_WEBHOOK=%s\nBACKUP_WEBHOOK=%s\n' \
+  "$TOKEN" "$ALERT" "$SHEET" "$BACKUP" | sudo tee "$F" >/dev/null
 sudo chmod 600 "$F"
 [ -n "${SHOW:-}" ] && clear
-echo "저장 완료 (토큰 ${#TOKEN}자, 알림 $([ -n "$ALERT" ] && echo 있음 || echo 없음), 시트 $([ -n "$SHEET" ] && echo 있음 || echo 없음))"
+echo "저장 완료 (토큰 ${#TOKEN}자, 알림 $([ -n "$ALERT" ] && echo 있음 || echo 없음), 시트 $([ -n "$SHEET" ] && echo 있음 || echo 없음), 백업 $([ -n "$BACKUP" ] && echo 있음 || echo 없음))"
