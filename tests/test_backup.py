@@ -119,12 +119,13 @@ class OffsiteFallbackTest(Base):
         sent = os.path.join(self.d, "curl.log")
         curl = os.path.join(self.d, "curl")
         with open(curl, "w") as f:
-            f.write(f'#!/bin/sh\necho "$@" >> {sent}\n')
+            f.write(f'#!/bin/sh\necho "$@" >> {sent}\ncat {self.d}/backups/.offsite-*.tmp >> {sent} 2>/dev/null\nexit 0\n')
         os.chmod(curl, 0o755)
         self.env.update(PATH=self.d + os.pathsep + os.environ["PATH"], PRIVATE_CHECK_CMD=check,
                         ALERT_WEBHOOK="https://alert", **env)
-        self.put("state.json", {"v": 1})
+        self.put("state.json", {"v": 1, "confess": {"entries": {"1": {"uid": "SECRET-AUTHOR"}}}})
         self.run_sh(BACKUP)
+        self.assertEqual([n for n in os.listdir(os.path.join(self.d, "backups")) if n.startswith(".offsite")], [])
         if not os.path.exists(sent):
             return ""
         with open(sent) as f:
@@ -135,6 +136,8 @@ class OffsiteFallbackTest(Base):
     def test_private_alert_channel_gets_file(self):
         out = self.backup("true")
         self.assertIn("state-", out)
+        self.assertIn('{"v": 1}', out)
+        self.assertNotIn("SECRET-AUTHOR", out)  # 대숲 작성자는 서버 밖으로 나가면 안 됨
         self.assertIn("https://alert", out)
 
     def test_public_channel_gets_one_warning_and_no_file(self):
