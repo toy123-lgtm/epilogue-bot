@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # 하루 1번(epilogue-backup.timer, 매일 04:10): 기록 파일을 /var/lib/epilogue-bot/backups 에 날짜별로 복사하고 14일치만 보관.
 #  - 복사본이 올바른 JSON인지 확인한 뒤에만 남김 (깨진 복사본은 버림)
-#  - 서버가 통째로 사라지는 경우 대비: /etc/epilogue-bot.env 에 BACKUP_WEBHOOK(운영진만 보는 비공개 디코 채널 웹훅)을 넣으면
-#    state.json(입장·분배 기록)을 그 채널에 파일로 올려 줌. 대숲 작성자 기록(confess_state.json)은 익명 보호를 위해 서버 밖으로 보내지 않음.
+#  - 서버가 통째로 사라지는 경우 대비: state.json(입장·분배 기록)을 BACKUP_WEBHOOK 채널에 파일로 올림.
+#    BACKUP_WEBHOOK 이 없으면 ALERT_WEBHOOK 채널이 운영진 전용으로 확인될 때만 거기에 올림.
+#    대숲 작성자 기록(confess_state.json)은 익명 보호를 위해 서버 밖으로 보내지 않음.
 #  - 백업이나 서버 밖 전송이 실패하면 ALERT_WEBHOOK(고장 알림 채널)으로 알림
 # 복구는 deploy/restore.sh 참고.
 set -uo pipefail
@@ -32,18 +33,28 @@ find "$B" -name '*.json' -mtime +14 -delete
 echo "백업 완료: $(ls "$B" | wc -l)개 보관"
 [ -z "$bad" ] || alert "⚠️ 에필로그 봇 기록 백업 실패:$bad (서버 기록 파일이 깨졌을 수 있어요. bash ~/epilogue-bot/deploy/restore.sh list 로 확인)"
 
+if [ -z "$URL" ] && [ -n "$ALERT" ]; then  # 따로 지정이 없으면 고장 알림 채널(운영진 전용일 때만)
+  if ${PRIVATE_CHECK_CMD:-python3 -I "$(dirname "$0")/alert_is_private.py"}; then
+    URL=$ALERT; rm -f "$D/backup_refused"
+  elif [ ! -f "$D/backup_refused" ]; then
+    alert "⚠️ 에필로그 봇 기록을 서버 밖에 백업하지 않았어요. 이 채널이 운영진 전용인지 확인되지 않았어요"
+    : > "$D/backup_refused"
+  fi
+fi
+
 if [ -z "$URL" ]; then
-  echo "서버 밖 사본 꺼짐 (BACKUP_WEBHOOK 없음)"
+  echo "서버 밖 사본 꺼짐 (보낼 곳 없음)"
 elif [ -f "$B/state-$day.json" ]; then
   send="$B/state-$day.json"; name="state-$day.json"
   if [ "$(stat -c %s "$send")" -gt 8000000 ]; then  # 디스코드 첨부 한도(10MB) 대비
     gzip -c "$send" > "$send.gz"; send="$send.gz"; name="$name.gz"
   fi
-  if curl -fsS -m 60 -A epilogue-ops -F "payload_json={\"content\":\"🗄️ 에필로그 봇 기록 백업 $day\",\"allowed_mentions\":{\"parse\":[]}}" \
+  watch="아직없음"; [ -f "$D/audit_watch_ok" ] && watch=$(TZ=Asia/Seoul date -d @"$(cat "$D/audit_watch_ok")" '+%m/%d %H:%M')
+  if curl -fsS -m 60 -A epilogue-ops -F "payload_json={\"content\":\"🗄️ 에필로그 봇 기록 백업 $day · 서버 설정 감시 마지막 성공 $watch\",\"allowed_mentions\":{\"parse\":[]}}" \
       -F "file=@$send;filename=$name" "$URL" >/dev/null 2>&1; then
     date +%s > "$D/backup_offsite_ok"; echo "서버 밖 사본 전송 완료"
   else
-    alert "⚠️ 에필로그 봇 기록을 백업 채널로 보내지 못했어요 ($day). BACKUP_WEBHOOK 주소를 확인해 주세요"
+    alert "⚠️ 에필로그 봇 기록을 백업 채널로 보내지 못했어요 ($day). 웹훅 주소를 확인해 주세요"
   fi
   rm -f "$B/state-$day.json.gz"
 fi

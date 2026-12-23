@@ -18,7 +18,7 @@ BACKUP = os.path.join(ROOT, "deploy", "backup.sh")
 RESTORE = os.path.join(ROOT, "deploy", "restore.sh")
 
 
-class BackupRestoreTest(unittest.TestCase):
+class Base(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()
         self.svc_log = os.path.join(self.d, "svc.log")
@@ -41,6 +41,7 @@ class BackupRestoreTest(unittest.TestCase):
     def run_sh(self, *args):
         return subprocess.run(["bash", *args], env=self.env, capture_output=True, text=True, timeout=60)
 
+class BackupRestoreTest(Base):
     def test_backup_then_restore_by_date(self):
         self.put("state.json", {"raid": {"a": 1}})
         self.put("confess_state.json", {"confess": {"next": 3}})
@@ -109,6 +110,57 @@ class BackupRestoreTest(unittest.TestCase):
         r = self.run_sh(RESTORE, "list")
         self.assertIn("state.json: 정상", r.stdout)
         self.assertIn(f"{self.day}: state", r.stdout)
+
+
+class OffsiteFallbackTest(Base):
+    """BACKUP_WEBHOOK 이 없으면 운영진 전용으로 확인된 고장 알림 채널에만 보냄."""
+
+    def backup(self, check, **env):
+        sent = os.path.join(self.d, "curl.log")
+        curl = os.path.join(self.d, "curl")
+        with open(curl, "w") as f:
+            f.write(f'#!/bin/sh\necho "$@" >> {sent}\n')
+        os.chmod(curl, 0o755)
+        self.env.update(PATH=self.d + os.pathsep + os.environ["PATH"], PRIVATE_CHECK_CMD=check,
+                        ALERT_WEBHOOK="https://alert", **env)
+        self.put("state.json", {"v": 1})
+        self.run_sh(BACKUP)
+        if not os.path.exists(sent):
+            return ""
+        with open(sent) as f:
+            text = f.read()
+        os.remove(sent)
+        return text
+
+    def test_private_alert_channel_gets_file(self):
+        out = self.backup("true")
+        self.assertIn("state-", out)
+        self.assertIn("https://alert", out)
+
+    def test_public_channel_gets_one_warning_and_no_file(self):
+        first = self.backup("false")
+        self.assertNotIn("file=@", first)
+        self.assertIn("백업하지 않았어요", first)
+        self.assertEqual(self.backup("false"), "")
+
+    def test_explicit_backup_webhook_wins(self):
+        self.assertIn("https://backup", self.backup("false", BACKUP_WEBHOOK="https://backup"))
+
+
+class PrivateChannelTest(unittest.TestCase):
+    def test_is_private(self):
+        sys.path.insert(0, os.path.join(ROOT, "deploy"))
+        import alert_is_private as p
+        roles = [{"id": "9", "managed": True}]
+
+        def ch(*rows):
+            return {"permission_overwrites": [{"id": i, "type": 0, "allow": a, "deny": d} for i, a, d in rows]}
+
+        hidden = ("1", "0", str(p.VIEW))
+        ok = lambda c: p.is_private(c, roles, {"5"}, "1")
+        self.assertTrue(ok(ch(hidden, ("5", str(p.VIEW), "0"), ("9", str(p.VIEW), "0"))))
+        self.assertFalse(ok(ch()))
+        self.assertFalse(ok(ch(hidden, ("7", str(p.VIEW), "0"))))
 
 
 class SaveStateAtomicTest(unittest.TestCase):
