@@ -595,9 +595,10 @@ class ClosePromptTest(unittest.TestCase):
                 return {"name": dist_name}
             return list(msgs) if method == "GET" else {}
         with mock.patch.object(bot, "api", api), mock.patch.object(bot, "DRY", False), \
-                mock.patch.object(bot, "log", lambda *a: None):
+                mock.patch.object(bot, "log", lambda *a: None), \
+                mock.patch.object(bot, "save_state", lambda s: None):
             cool.quiet_archive(dict(self.CFG, guild_id="G"), st, st["raid"], self.NOW)
-        self.assertFalse([c for c in calls if c[0] == "POST"])  # 새 메시지 없음
+        self.posts = [c for c in calls if c[0] == "POST"]
         return [c for c in calls if c[0] == "PATCH"] == [("PATCH", "/channels/" + self.TID, {"archived": True})]
 
     def gone(self, **dist):
@@ -640,6 +641,68 @@ class ClosePromptTest(unittest.TestCase):
         self.assertFalse(self.run_quiet(self.gone(), msgs=[m(0, author=b, content=""), m(1)]))
         self.assertTrue(self.run_quiet(self.gone(), msgs=[m(0, author=b, content=""), m(1, type=1), m(12)]))
         self.assertFalse(self.run_quiet(self.gone(), msgs=[m(1, author=b, content="🔔 다시 입장")]))
+
+    def test_week_old_thread_gets_buttons_then_closes_two_days_later(self):
+        st = self.gone()
+        name = "🔥 자쿰 12/15(화) 21:16 파티"  # 8일 전
+        self.assertFalse(self.run_quiet(st, name=name))
+        ids = [c["custom_id"] for c in self.posts[0][2]["components"][0]["components"]]
+        self.assertEqual(ids, ["tt:again", "tt:close"])
+        self.assertEqual(self.posts[0][2]["flags"], cool.SILENT)
+        st["group"]["quiet_at"] = 0
+        self.assertFalse(self.run_quiet(st, name=name))
+        self.assertEqual(self.posts, [])  # 1번만
+        st["group"]["quiet_at"] = 0
+        st["group"]["prompted"][self.TID] = self.NOW - 1 * cool.DAY
+        old = "🔥 자쿰 12/8(화) 21:16 파티"
+        self.assertFalse(self.run_quiet(st, name=old))  # 버튼 올리고 이틀 전
+        st["group"]["quiet_at"] = 0
+        st["group"]["prompted"][self.TID] = self.NOW - 2 * cool.DAY
+        self.assertTrue(self.run_quiet(st, name=old))
+
+    def again(self, st, uid, name="🔥 자쿰 12/15(화) 21:16 파티"):
+        calls = []
+
+        def api(method, path, body=None, **kw):
+            calls.append((method, path, body))
+            if path.endswith("/thread-members"):
+                return [{"user_id": "1"}, {"user_id": "2"}, {"user_id": "BOT"}]
+            if method == "GET":
+                return {"name": name, "parent_id": "300", "type": 12}
+            return {"id": "M"}
+        with mock.patch.object(bot, "api", api), mock.patch.object(bot, "thread_call", lambda tid, *a, **k: api(*a)), \
+                mock.patch.object(bot, "DRY", False), mock.patch.object(bot, "log", lambda *a: None), \
+                mock.patch.object(bot, "load_state", lambda: st), mock.patch.object(bot, "save_state", lambda s: None), \
+                mock.patch.object(cool, "quiet_add", lambda *a: None), \
+                mock.patch.object(cool, "refresh_board", lambda *a, **k: None):
+            ok = cool.thread_again(self.CFG, "T", uid, "BOT", now=self.NOW)[0]
+        return ok, calls
+
+    def test_again_reuses_thread_from_record_snapshot_or_members(self):
+        rec = {"raid": "zakum", "at": 0, "members": ["1", "2"], "by": "1", "ch": "T", "parent": "300", "subs": ["2"]}
+        snap = {"raid": "zakum", "at": 0, "members": ["1", "2"], "parent": "300"}
+        for parties, group in (({"p1": rec}, {}), ({}, {"snap": {"T": snap}}), ({}, {})):
+            st = {"raid": {"parties": dict(parties), "seq": 1}, "group": dict(group, closed={"T": 1})}
+            ok, calls = self.again(st, "1")
+            self.assertTrue(ok)
+            new, = st["raid"]["parties"].values()
+            self.assertEqual((new["ch"], new["parent"], new["members"]), ("T", "300", ["1", "2"]))
+            self.assertFalse([c for c in calls if c[1].endswith("/threads")])  # 새 스레드 없음
+            self.assertIn(("PATCH", "/channels/T", {"name": f"🔥 자쿰 {cool.when(self.NOW)} 파티"}), calls)
+            self.assertNotIn("T", st["group"]["closed"])
+        self.assertFalse(self.again({"raid": {"parties": {}, "seq": 1}}, "9")[0])  # 파티원 아님
+        self.assertFalse(self.again(st, "1")[0])  # 두 번 눌러도 한 번만 기록
+        self.assertEqual(len(st["raid"]["parties"]), 1)
+
+    def test_pruned_record_keeps_members_for_button(self):
+        st = self.state(done_at=1)
+        with mock.patch.object(cool, "_st", lambda: (st, st["raid"])), \
+                mock.patch.object(bot, "load_state", lambda: st), mock.patch.object(bot, "save_state", lambda s: None), \
+                mock.patch.object(bot, "api", lambda *a, **k: {}), mock.patch.object(bot, "log", lambda *a: None), \
+                mock.patch.object(cool, "refresh_board", lambda *a, **k: None):
+            cool.due(self.CFG, now=self.NOW)
+        self.assertEqual(st["raid"]["parties"], {})
+        self.assertEqual(st["group"]["snap"]["T"]["members"], ["1", "2"])
 
     def test_quiet_respects_keep_using(self):
         st = self.gone()

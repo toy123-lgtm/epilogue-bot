@@ -828,11 +828,20 @@ async def on_thread_tool(inter, cid):
     if cid == "tt:close":  # [📁 닫기]: 접기만 (다시 쓰면 열림)
         await inter.response.defer(ephemeral=True, thinking=True)
         mid = None
-        if inter.message and any(getattr(c, "custom_id", "") == "tt:keep" for r in inter.message.components
+        if inter.message and any(getattr(c, "custom_id", "") in ("tt:keep", "tt:again") for r in inter.message.components
                                  for c in getattr(r, "children", [])):
             mid = str(inter.message.id)  # '닫을까요?' 글에서 눌렀으면 그 글도 같이 지움
         note = await work(cool.close_room, CFG, tid, uid, roles_of(inter), me, mid)
         return await inter.followup.send(note, ephemeral=True)
+    if cid == "tt:again":  # 일주일 지난 스레드의 [✅ 이 멤버로 입장 기록]
+        await inter.response.defer(ephemeral=True, thinking=True)
+        ok, note = await work(cool.thread_again, CFG, tid, uid, me)
+        if ok:
+            try:
+                await inter.message.delete()
+            except discord.HTTPException:
+                pass
+        return await inter.followup.send(note, ephemeral=True, allowed_mentions=NONE)
     if cid == "tt:keep":  # 닫자는 글의 [계속 쓰기]
         await inter.response.defer(ephemeral=True, thinking=True)
         await work(cool.ask_keep, CFG, tid)
