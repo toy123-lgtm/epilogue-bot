@@ -1308,6 +1308,7 @@ def due(cfg, now=None):
     st, r = _st()
     sent = 0
     changed = close_prompts(cfg, st, r, now)
+    changed = quiet_archive(cfg, st, r, now) or changed
     changed = keep_open(cfg, st, r, now) or changed
     for pid, p in list(r["parties"].items()):
         t = next_at(cfg, p)
@@ -1889,6 +1890,79 @@ def keep_open(cfg, st, r, now):
         except RuntimeError as e:
             bot.log(f"스레드 다시 열기 실패 ({str(e)[:80]})")
     return changed
+
+
+QUIET_CHECK = H  # 조용한 스레드 정리는 1시간에 한 번만
+
+
+def _name_at(name, now):
+    """스레드 이름의 'M/D(요일) HH:MM'을 입장 ms로 (연도는 now 기준, 미래로 많이 벗어나면 작년). 없으면 None."""
+    m = re.search(r"(\d{1,2})/(\d{1,2})\(.\) (\d{1,2}):(\d{2})", name)
+    if not m:
+        return None
+    t = kst(now)
+    try:
+        at = int(t.replace(month=int(m[1]), day=int(m[2]), hour=int(m[3]), minute=int(m[4]),
+                           second=0, microsecond=0).timestamp() * 1000)
+    except ValueError:
+        return None
+    return at - 365 * DAY if at - now > 180 * DAY else at
+
+
+def _is_talk(m):
+    """스레드를 열어 둘 이유가 되는 메시지: 사람이 쓴 글, 봇의 🔔 재입장 알림. 카드·📣 줄·질문·시스템 메시지는 아님."""
+    if (m.get("author") or {}).get("bot"):
+        return (m.get("content") or "").startswith("🔔")
+    return m.get("type", 0) in (0, 19)
+
+
+def quiet_archive(cfg, st, r, now):
+    """입장 시각과 마지막 대화가 모두 quiet_archive_days(기본 3, 0=끔)일 지난 파티 스레드를 메시지 없이 보관(목록에서 숨김).
+    지우지 않으므로 글을 쓰면 다시 열림. 분배가 진행 중이거나 [계속 쓰기]로 미룬 스레드, 비공개 그룹방은 그대로 둠.
+    입장 기록은 쿨타임 뒤 정리되므로 스레드·분배글 이름으로도 짝을 찾음. 상태를 바꿨으면 True."""
+    limit = float((cfg.get("distribute") or {}).get("quiet_archive_days", 3)) * DAY
+    g = st.setdefault("group", {})
+    if bot.DRY or not limit or not cfg.get("guild_id") or now - g.get("quiet_at", 0) < QUIET_CHECK:
+        return False
+    g["quiet_at"] = now
+    party_of = {str(p.get("ch")): p for p in r["parties"].values()}
+    asks = g.get("ask") or {}
+    try:
+        me = str(bot.api("GET", "/users/@me")["id"])
+        rows = (bot.api("GET", f"/guilds/{cfg['guild_id']}/threads/active") or {}).get("threads") or []
+        old = []
+        for t in rows:
+            tid, name = str(t["id"]), str(t.get("name") or "")
+            if not name.endswith(" 파티") or str(t.get("owner_id")) != me:
+                continue
+            p = party_of.get(tid)
+            if (p or {}).get("room"):
+                continue
+            at = p["at"] if p else _name_at(name, now)
+            if at is None or now - at < limit or now < asks.get(tid, 0) < 10 ** 15:
+                continue  # 날짜를 모르거나, 최근·예정 파티거나, 계속 쓰기로 미룸
+            old.append((tid, name, p))
+        if not old:
+            return True
+        busy = {d for d, rec in ((st.get("dist") or {}).get("threads") or {}).items()
+                if not rec.get("complete") and not rec.get("off")}
+        # 분배글 제목은 '레이드 날짜 분배', 파티 스레드는 '레이드 날짜 파티'
+        busy_names = {str((bot.api("GET", f"/channels/{d}") or {}).get("name") or "").removesuffix(" 분배") for d in busy}
+    except RuntimeError as e:
+        bot.log(f"조용한 스레드 정리: 조회 실패, 다음에 다시 ({str(e)[:80]})")
+        return True
+    for tid, name, p in old:
+        if str((p or {}).get("post") or "") in busy or name.removesuffix(" 파티") in busy_names:
+            continue  # 분배 진행 중
+        try:
+            msgs = bot.api("GET", f"/channels/{tid}/messages?limit=50") or []
+            if any(_is_talk(m) and now - bot.snow_ms(m["id"]) < limit for m in msgs):
+                continue
+            bot.api("PATCH", f"/channels/{tid}", {"archived": True})
+            bot.log(f"{tid}: 조용한 파티 스레드 보관")
+        except RuntimeError as e:
+            bot.log(f"조용한 스레드 보관 실패 ({str(e)[:80]})")
+    return True
 
 
 def drop_room(cfg, tid, uid, roles, me=None):
