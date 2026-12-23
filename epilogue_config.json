@@ -54,6 +54,7 @@
     "auto_complete_days": 14,
     "archive_done_hours": 24,
     "quiet_archive_days": 9,
+    "quiet_prompt_days": 7,
     "max_age_days": 30,
     "buttons": true
   },

@@ -390,9 +390,10 @@ def left(ms):
 
 # ---------- 기록 ----------
 
-def record(cfg, key, by, members, ch, at_text=None, now=None, src=None, room_parent=None):
+def record(cfg, key, by, members, ch, at_text=None, now=None, src=None, room_parent=None, reuse=None):
     """파티 입장 기록 + 채널에 카드 게시. (성공 여부, 누른 사람에게만 보일 안내)
-    room_parent: ch가 비공개 대화방(스레드)이면 그 부모 채널 — 새 파티 스레드를 만들지 않고 카드를 그 방에 올림(방 하나로 합침)."""
+    room_parent: ch가 비공개 대화방(스레드)이면 그 부모 채널 — 새 파티 스레드를 만들지 않고 카드를 그 방에 올림(방 하나로 합침).
+    reuse: ch 아래의 이 파티 스레드를 이어 씀(새 스레드를 만들지 않음)."""
     if key not in active(cfg):
         return False, "모르는 레이드예요."
     now = now or now_ms()
@@ -425,10 +426,14 @@ def record(cfg, key, by, members, ch, at_text=None, now=None, src=None, room_par
         p["src"] = str(src)  # 소그룹-대화 글: 분배가 끝나면 같이 보관
     if room_parent and members != "all":
         p["parent"], p["room"] = str(room_parent), True  # 카드가 비공개 대화방 안에 있음 (방은 기록과 별개로 남김)
+    if reuse and members != "all":
+        for old in [k for k, q in r["parties"].items() if q.get("ch") == str(reuse)]:
+            r["parties"].pop(old)  # 겹치는 쿨타임은 위에서 걸렀으므로 끝난 기록
+        p["ch"], p["parent"] = str(reuse), ch
     r["parties"][pid] = p
     track(st, "record", [by] + ([] if members == "all" else members), key, now, actor=by)
     if not bot.DRY:
-        if not p.get("room") and members != "all" and conf(cfg)[0].get("private_threads", True):
+        if not (p.get("room") or reuse) and members != "all" and conf(cfg)[0].get("private_threads", True):
             tid = party_thread(cfg, key, at, members, ch)
             if tid:
                 p["ch"], p["parent"] = tid, ch
@@ -1272,6 +1277,46 @@ def again(cfg, pid, uid, ch, now=None):
     return ok, note
 
 
+def _raid_of(cfg, name):
+    return next((k for k in conf(cfg)[1] if name.startswith(label(cfg, k) + " ")), None)
+
+
+def thread_again(cfg, tid, uid, me=None, now=None):
+    """일주일 지난 파티 스레드의 [✅ 이 멤버로 입장 기록]: 같은 스레드에 새 기록을 만들고 이름을 새 시각으로.
+    (성공 여부, 안내)"""
+    tid, uid = str(tid), str(uid)
+    st, r = _st()
+    mine = [q for q in r["parties"].values() if q.get("ch") == tid and q.get("parent") and not q.get("room")]
+    p = mine[-1] if mine else (st.get("group", {}).get("snap") or {}).get(tid)
+    if not p:  # 저장해 둔 기록이 없는 옛 스레드: 이름에서 레이드, 스레드에서 멤버
+        try:
+            th = bot.api("GET", f"/channels/{tid}") or {}
+        except RuntimeError:
+            th = {}
+        key = _raid_of(cfg, str(th.get("name") or ""))
+        if not key or not th.get("parent_id"):
+            return False, "이 스레드의 레이드를 알 수 없어요. 버튼판에서 새로 기록해 주세요."
+        p = {"raid": key, "parent": str(th["parent_id"]),
+             "members": [u for u in thread_member_ids(cfg, tid, me) if u != str(me)]}
+    if p["members"] == "all" or uid not in p["members"]:
+        return False, "이 파티원만 누를 수 있어요."
+    ok, note = record(cfg, p["raid"], uid, p["members"], p["parent"], now=now, reuse=tid)
+    if ok:
+        st, r = _st()
+        npid = f"p{r['seq']}"
+        new = r["parties"][npid]
+        new["subs"] = [u for u in p.get("subs", []) if u in new["members"]]
+        g = st.setdefault("group", {})
+        for k in ("ask", "closed", "prompted", "snap"):
+            (g.get(k) or {}).pop(tid, None)
+        bot.save_state(st)
+        _edit_card(cfg, npid, new)
+        _retitle(cfg, new)
+        note = (f"{label(cfg, p['raid'])} 기록했어요. 이 스레드를 이어 써요. "
+                f"다시 입장 가능: **{when(next_at(cfg, new))}부터**")
+    return ok, note
+
+
 # ---------- 주기 작업 ----------
 
 def set_board(cfg, ch, msg):
@@ -1313,6 +1358,11 @@ def due(cfg, now=None):
     for pid, p in list(r["parties"].items()):
         t = next_at(cfg, p)
         if now - t > 2 * DAY:  # 지난 기록 정리
+            if p.get("parent") and not p.get("room") and p["members"] != "all":  # 스레드의 '이 멤버로' 버튼용
+                snap = st.setdefault("group", {}).setdefault("snap", {})
+                snap[p["ch"]] = {k: p[k] for k in ("raid", "at", "members", "parent", "subs", "post") if k in p}
+                for old in list(snap)[:-100]:
+                    snap.pop(old)
             r["parties"].pop(pid)
             changed = True
             continue
@@ -1916,8 +1966,17 @@ def _is_talk(m):
     return m.get("type", 0) in (0, 19)
 
 
+def _week_prompt(days):
+    return {"content": f"🗓️ 입장한 지 일주일이 지났어요. 같은 멤버로 다시 기록하거나 닫을 수 있어요. (조용하면 {days:g}일 뒤 닫혀요)",
+            "flags": SILENT, "allowed_mentions": {"parse": []},
+            "components": [{"type": 1, "components": [
+                {"type": 2, "style": 3, "custom_id": "tt:again", "label": "이 멤버로 입장 기록", "emoji": {"name": "✅"}},
+                {"type": 2, "style": 2, "custom_id": "tt:close", "label": "닫기", "emoji": {"name": "📁"}}]}]}
+
+
 def quiet_archive(cfg, st, r, now):
-    """입장 시각과 마지막 대화가 모두 quiet_archive_days(기본 9 = 7일 유지 + 재입장 여유 2일, 0=끔)일 지난 파티 스레드를 메시지 없이 보관(목록에서 숨김).
+    """입장 뒤 quiet_prompt_days(기본 7)일이 지난 파티 스레드에는 [이 멤버로 입장 기록]·[닫기]를 알림 없이 1번 올림.
+    입장 시각과 마지막 대화가 모두 quiet_archive_days(기본 9 = 7일 유지 + 재입장 여유 2일, 0=끔)일 지난 파티 스레드를 메시지 없이 보관(목록에서 숨김).
     지우지 않으므로 글을 쓰면 다시 열림. 분배가 진행 중이거나 [계속 쓰기]로 미룬 스레드, 비공개 그룹방은 그대로 둠.
     입장 기록은 쿨타임 뒤 정리되므로 스레드·분배글 이름으로도 짝을 찾음. 상태를 바꿨으면 True."""
     limit = float((cfg.get("distribute") or {}).get("quiet_archive_days", 9)) * DAY
@@ -1925,6 +1984,10 @@ def quiet_archive(cfg, st, r, now):
     if bot.DRY or not limit or not cfg.get("guild_id") or now - g.get("quiet_at", 0) < QUIET_CHECK:
         return False
     g["quiet_at"] = now
+    first = float((cfg.get("distribute") or {}).get("quiet_prompt_days", 7)) * DAY
+    first = first if 0 < first < limit else limit  # 0이면 버튼 없이 보관만
+    prompted, snaps = g.setdefault("prompted", {}), g.get("snap") or {}
+    ask = []
     party_of = {str(p.get("ch")): p for p in r["parties"].values()}
     asks = g.get("ask") or {}
     try:
@@ -1935,15 +1998,30 @@ def quiet_archive(cfg, st, r, now):
             tid, name = str(t["id"]), str(t.get("name") or "")
             if not name.endswith(" 파티") or str(t.get("owner_id")) != me:
                 continue
-            p = party_of.get(tid)
+            p = party_of.get(tid) or snaps.get(tid)
             if (p or {}).get("room"):
                 continue
             at = p["at"] if p else _name_at(name, now)
             if at is not None:
                 at = max(at, bot.snow_ms(tid))  # 지난 시각으로 뒤늦게 기록한 스레드도 만든 뒤부터 셈
-            if at is None or now - at < limit or now < asks.get(tid, 0) < 10 ** 15:
+            if at is None or now - at < first or now < asks.get(tid, 0) < 10 ** 15:
                 continue  # 날짜를 모르거나, 최근·예정 파티거나, 계속 쓰기로 미룸
-            old.append((tid, name, p))
+            if tid in prompted:
+                if now - at >= limit and now - prompted[tid] >= limit - first:  # 버튼을 올리고도 이틀은 기다림
+                    old.append((tid, name, p))
+            elif now - at >= limit:
+                old.append((tid, name, p))
+            elif p or _raid_of(cfg, name):  # 레이드를 알 수 있어야 다시 기록할 수 있음
+                ask.append(tid)
+        for tid in ask[:5]:  # 한 번에 5개까지 (나머지는 다음 시간에)
+            prompted[tid] = now  # 실패해도 다시 안 물음 (한 스레드가 나머지를 막지 않게)
+            try:
+                bot.api("POST", f"/channels/{tid}/messages", _week_prompt((limit - first) / DAY))
+            except RuntimeError as e:
+                bot.log(f"일주일 버튼 올리기 실패 ({str(e)[:80]})")
+            bot.save_state(st)  # 바로 저장: 뒤 단계에서 오류가 나도 같은 글이 반복되지 않게
+        for tid in list(prompted)[:-200]:
+            prompted.pop(tid)
         if not old:
             return True
         busy = {d for d, rec in ((st.get("dist") or {}).get("threads") or {}).items()
