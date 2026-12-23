@@ -575,6 +575,8 @@ class ClosePromptTest(unittest.TestCase):
 
     NOW = 1798000000000  # 2026-12-23 KST
 
+    TID = str(int(1798000000000 - 20 * 24 * 3600000 - 1420070400000) << 22)
+
     def snow(self, days_ago):
         return str(int(self.NOW - days_ago * cool.DAY - 1420070400000) << 22)
 
@@ -588,7 +590,7 @@ class ClosePromptTest(unittest.TestCase):
             if path == "/users/@me":
                 return {"id": "BOT"}
             if path.endswith("/threads/active"):
-                return {"threads": [{"id": "T", "name": name, "owner_id": owner}]}
+                return {"threads": [{"id": self.TID, "name": name, "owner_id": owner}]}
             if path == "/channels/D":
                 return {"name": dist_name}
             return list(msgs) if method == "GET" else {}
@@ -596,7 +598,7 @@ class ClosePromptTest(unittest.TestCase):
                 mock.patch.object(bot, "log", lambda *a: None):
             cool.quiet_archive(dict(self.CFG, guild_id="G"), st, st["raid"], self.NOW)
         self.assertFalse([c for c in calls if c[0] == "POST"])  # 새 메시지 없음
-        return [c for c in calls if c[0] == "PATCH"] == [("PATCH", "/channels/T", {"archived": True})]
+        return [c for c in calls if c[0] == "PATCH"] == [("PATCH", "/channels/" + self.TID, {"archived": True})]
 
     def gone(self, **dist):
         """입장 기록은 이미 정리되고 스레드만 남은 상태."""
@@ -606,18 +608,24 @@ class ClosePromptTest(unittest.TestCase):
         st = self.gone()
         self.assertTrue(self.run_quiet(st))
         self.assertFalse(self.run_quiet(st))  # 1시간 안엔 다시 안 봄
-        self.assertTrue(self.run_quiet(self.state(done_at=1)))
+        self.assertTrue(self.run_quiet(self.state(done_at=1, ch=self.TID)))
+
+    def test_quiet_keeps_a_week_and_new_backdated_threads(self):
+        self.assertFalse(self.run_quiet(self.gone(), name="🔥 자쿰 12/15(화) 21:16 파티"))  # 8일 전
+        old, self.TID = self.TID, self.snow(1)
+        self.assertFalse(self.run_quiet(self.gone()))  # 방금 만든 스레드에 옛 시각
+        self.TID = old
 
     def test_quiet_only_old_bot_party_threads(self):
         self.assertFalse(self.run_quiet(self.gone(), name="🔥 자쿰 12/22(화) 21:20 파티"))
         self.assertFalse(self.run_quiet(self.gone(), name="🔒 주말 모임"))
         self.assertFalse(self.run_quiet(self.gone(), name="주말 파티"))  # 날짜 모름
         self.assertFalse(self.run_quiet(self.gone(), owner="1"))
-        self.assertFalse(self.run_quiet(self.state(done_at=1, at=self.NOW + cool.DAY)))
-        self.assertFalse(self.run_quiet(self.state(done_at=1, room=True)))
+        self.assertFalse(self.run_quiet(self.state(done_at=1, ch=self.TID, at=self.NOW + cool.DAY)))
+        self.assertFalse(self.run_quiet(self.state(done_at=1, ch=self.TID, room=True)))
 
     def test_quiet_keeps_distribution_in_progress(self):
-        st = self.state(done_at=None)
+        st = self.state(done_at=None, ch=self.TID)
         st["dist"]["threads"]["D"]["complete"] = False
         self.assertFalse(self.run_quiet(st))
         title = "🔥 자쿰 12/8(화) 21:16 분배"  # 입장 기록이 정리된 뒤엔 분배글 제목으로 짝을 찾음
@@ -630,14 +638,14 @@ class ClosePromptTest(unittest.TestCase):
             return dict({"id": self.snow(days), "type": 0, "author": {"id": "1"}, "content": "ㅎㅇ"}, **kw)
         b = {"id": "BOT", "bot": True}
         self.assertFalse(self.run_quiet(self.gone(), msgs=[m(0, author=b, content=""), m(1)]))
-        self.assertTrue(self.run_quiet(self.gone(), msgs=[m(0, author=b, content=""), m(1, type=1), m(5)]))
+        self.assertTrue(self.run_quiet(self.gone(), msgs=[m(0, author=b, content=""), m(1, type=1), m(12)]))
         self.assertFalse(self.run_quiet(self.gone(), msgs=[m(1, author=b, content="🔔 다시 입장")]))
 
     def test_quiet_respects_keep_using(self):
         st = self.gone()
-        st["group"] = {"ask": {"T": self.NOW + cool.DAY}}
+        st["group"] = {"ask": {self.TID: self.NOW + cool.DAY}}
         self.assertFalse(self.run_quiet(st))
-        st["group"] = {"ask": {"T": 10 ** 15}}  # 물었지만 답 없음
+        st["group"] = {"ask": {self.TID: 10 ** 15}}  # 물었지만 답 없음
         self.assertTrue(self.run_quiet(st))
 
     def test_keep_delays_seven_days(self):

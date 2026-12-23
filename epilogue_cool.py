@@ -1917,10 +1917,10 @@ def _is_talk(m):
 
 
 def quiet_archive(cfg, st, r, now):
-    """입장 시각과 마지막 대화가 모두 quiet_archive_days(기본 3, 0=끔)일 지난 파티 스레드를 메시지 없이 보관(목록에서 숨김).
+    """입장 시각과 마지막 대화가 모두 quiet_archive_days(기본 9 = 7일 유지 + 재입장 여유 2일, 0=끔)일 지난 파티 스레드를 메시지 없이 보관(목록에서 숨김).
     지우지 않으므로 글을 쓰면 다시 열림. 분배가 진행 중이거나 [계속 쓰기]로 미룬 스레드, 비공개 그룹방은 그대로 둠.
     입장 기록은 쿨타임 뒤 정리되므로 스레드·분배글 이름으로도 짝을 찾음. 상태를 바꿨으면 True."""
-    limit = float((cfg.get("distribute") or {}).get("quiet_archive_days", 3)) * DAY
+    limit = float((cfg.get("distribute") or {}).get("quiet_archive_days", 9)) * DAY
     g = st.setdefault("group", {})
     if bot.DRY or not limit or not cfg.get("guild_id") or now - g.get("quiet_at", 0) < QUIET_CHECK:
         return False
@@ -1939,6 +1939,8 @@ def quiet_archive(cfg, st, r, now):
             if (p or {}).get("room"):
                 continue
             at = p["at"] if p else _name_at(name, now)
+            if at is not None:
+                at = max(at, bot.snow_ms(tid))  # 지난 시각으로 뒤늦게 기록한 스레드도 만든 뒤부터 셈
             if at is None or now - at < limit or now < asks.get(tid, 0) < 10 ** 15:
                 continue  # 날짜를 모르거나, 최근·예정 파티거나, 계속 쓰기로 미룸
             old.append((tid, name, p))
