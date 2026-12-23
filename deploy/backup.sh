@@ -1,17 +1,50 @@
 #!/usr/bin/env bash
-# 하루 1번(epilogue-backup.timer): 기록 파일을 /var/lib/epilogue-bot/backups 에 날짜별로 복사하고 14일치만 보관.
-# 서버가 통째로 사라지는 경우까지 대비하려면 /etc/epilogue-bot.env 에 BACKUP_WEBHOOK(운영진만 보는 비공개 채널 웹훅)을 넣으세요.
-#  → state.json 만 파일로 올려 줍니다. 대숲 작성자 기록(confess_state.json)은 익명 보호를 위해 서버 밖으로 보내지 않습니다.
+# 하루 1번(epilogue-backup.timer, 매일 04:10): 기록 파일을 /var/lib/epilogue-bot/backups 에 날짜별로 복사하고 14일치만 보관.
+#  - 복사본이 올바른 JSON인지 확인한 뒤에만 남김 (깨진 복사본은 버림)
+#  - 서버가 통째로 사라지는 경우 대비: /etc/epilogue-bot.env 에 BACKUP_WEBHOOK(운영진만 보는 비공개 디코 채널 웹훅)을 넣으면
+#    state.json(입장·분배 기록)을 그 채널에 파일로 올려 줌. 대숲 작성자 기록(confess_state.json)은 익명 보호를 위해 서버 밖으로 보내지 않음.
+#  - 백업이나 서버 밖 전송이 실패하면 ALERT_WEBHOOK(고장 알림 채널)으로 알림
+# 복구는 deploy/restore.sh 참고.
 set -uo pipefail
-D=/var/lib/epilogue-bot; B="$D/backups"; mkdir -p "$B"; chmod 700 "$B"
+D=${EPILOGUE_DATA_DIR:-/var/lib/epilogue-bot}; B="$D/backups"; mkdir -p "$B"; chmod 700 "$B"
 day=$(date +%F)
-for f in state.json confess_state.json; do
-  [ -f "$D/$f" ] && cp -p "$D/$f" "$B/${f%.json}-$day.json"
+clean() { printf '%s' "${1:-}" | tr -d '[:space:]"'"'"; }
+ALERT=$(clean "${ALERT_WEBHOOK:-}"); URL=$(clean "${BACKUP_WEBHOOK:-}")
+alert() { echo "$1"; [ -n "$ALERT" ] || return 0
+  curl -fsS -m 20 -H 'Content-Type: application/json' -A epilogue-ops \
+    -d "{\"content\":\"$1\",\"allowed_mentions\":{\"parse\":[]}}" "$ALERT" >/dev/null 2>&1 || echo "고장 알림 전송 실패"; }
+valid() { python3 -I -c 'import json,sys; json.load(open(sys.argv[1],encoding="utf-8"))' "$1" 2>/dev/null; }
+
+bad=""
+for f in state.json confess_state.json usage_log.json; do
+  [ -f "$D/$f" ] || continue
+  out="$B/${f%.json}-$day.json"; tmp="$out.tmp"; ok=""
+  for try in 1 2 3; do  # 봇이 막 저장하는 순간이면 잠깐 뒤 다시
+    # cp -p 를 쓰지 않음: 원본 수정 시각을 따라가면 오래 안 바뀐 파일의 백업이 14일 정리에 바로 지워짐
+    cp "$D/$f" "$tmp" && chmod 600 "$tmp" && valid "$tmp" && { mv -f "$tmp" "$out"; ok=1; break; }
+    sleep "${BACKUP_RETRY_SEC:-5}"
+  done
+  rm -f "$tmp"
+  [ -n "$ok" ] || bad="$bad $f"
 done
 find "$B" -name '*.json' -mtime +14 -delete
+[ -f "$B/state-$day.json" ] && date +%s > "$D/backup_last_ok"
 echo "백업 완료: $(ls "$B" | wc -l)개 보관"
-URL=$(printf '%s' "${BACKUP_WEBHOOK:-}" | tr -d '[:space:]"'"'")
-if [ -n "$URL" ] && [ -f "$B/state-$day.json" ]; then
-  curl -fsS -m 60 -A epilogue-ops -F "payload_json={\"content\":\"🗄️ 에필로그 봇 기록 백업 $day\",\"allowed_mentions\":{\"parse\":[]}}" \
-    -F "file=@$B/state-$day.json;filename=state-$day.json" "$URL" >/dev/null 2>&1 && echo "서버 밖 사본 전송 완료" || echo "서버 밖 사본 전송 실패"
+[ -z "$bad" ] || alert "⚠️ 에필로그 봇 기록 백업 실패:$bad (서버 기록 파일이 깨졌을 수 있어요. bash ~/epilogue-bot/deploy/restore.sh list 로 확인)"
+
+if [ -z "$URL" ]; then
+  echo "서버 밖 사본 꺼짐 (BACKUP_WEBHOOK 없음)"
+elif [ -f "$B/state-$day.json" ]; then
+  send="$B/state-$day.json"; name="state-$day.json"
+  if [ "$(stat -c %s "$send")" -gt 8000000 ]; then  # 디스코드 첨부 한도(10MB) 대비
+    gzip -c "$send" > "$send.gz"; send="$send.gz"; name="$name.gz"
+  fi
+  if curl -fsS -m 60 -A epilogue-ops -F "payload_json={\"content\":\"🗄️ 에필로그 봇 기록 백업 $day\",\"allowed_mentions\":{\"parse\":[]}}" \
+      -F "file=@$send;filename=$name" "$URL" >/dev/null 2>&1; then
+    date +%s > "$D/backup_offsite_ok"; echo "서버 밖 사본 전송 완료"
+  else
+    alert "⚠️ 에필로그 봇 기록을 백업 채널로 보내지 못했어요 ($day). BACKUP_WEBHOOK 주소를 확인해 주세요"
+  fi
+  rm -f "$B/state-$day.json.gz"
 fi
+exit 0

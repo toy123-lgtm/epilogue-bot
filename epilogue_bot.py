@@ -135,8 +135,10 @@ def save_state(state):
     if DRY:
         log(f"기록 저장 생략(미리보기): {state}")
         return
-    with open(STATE_PATH, "w", encoding="utf-8") as f:
+    tmp = STATE_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, STATE_PATH)  # 쓰는 도중 꺼지거나 백업이 읽어도 깨진 파일이 남지 않게 통째로 교체
 
 
 VERIFY_SEEN = {}  # 글 ID → 마지막으로 확인한 반응 (이모지, 개수). 상시 봇 메모리에만 둠
