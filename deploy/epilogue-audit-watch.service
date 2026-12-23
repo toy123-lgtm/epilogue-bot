@@ -1,0 +1,10 @@
+[Unit]
+Description=에필로그 서버 설정 변경 감시 (감사 로그 → 로그 채널)
+
+[Service]
+Type=oneshot
+User=ubuntu
+TimeoutStartSec=300
+EnvironmentFile=/etc/epilogue-bot.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/bin/bash /home/ubuntu/epilogue-bot/deploy/audit-watch.sh
