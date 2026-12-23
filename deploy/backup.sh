@@ -45,7 +45,13 @@ fi
 if [ -z "$URL" ]; then
   echo "서버 밖 사본 꺼짐 (보낼 곳 없음)"
 elif [ -f "$B/state-$day.json" ]; then
-  send="$B/state-$day.json"; name="state-$day.json"
+  # 옛 state.json 에는 대숲 기록(작성자 ID)이 남아 있을 수 있어, 밖으로 보내는 사본에서는 반드시 뺌. 실패하면 안 보냄
+  send="$B/.offsite-$day.tmp"; name="state-$day.json"
+  if ! (umask 077; python3 -I -c 'import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8")); d.pop("confess",None)
+json.dump(d,open(sys.argv[2],"w",encoding="utf-8"),ensure_ascii=False)' "$B/state-$day.json" "$send"); then
+    rm -f "$send"; alert "⚠️ 백업 사본을 만들지 못해 보내지 않았어요 ($day)"; exit 0
+  fi
   if [ "$(stat -c %s "$send")" -gt 8000000 ]; then  # 디스코드 첨부 한도(10MB) 대비
     gzip -c "$send" > "$send.gz"; send="$send.gz"; name="$name.gz"
   fi
@@ -56,6 +62,6 @@ elif [ -f "$B/state-$day.json" ]; then
   else
     alert "⚠️ 에필로그 봇 기록을 백업 채널로 보내지 못했어요 ($day). 웹훅 주소를 확인해 주세요"
   fi
-  rm -f "$B/state-$day.json.gz"
+  rm -f "$B/.offsite-$day.tmp" "$B/.offsite-$day.tmp.gz"
 fi
 exit 0
