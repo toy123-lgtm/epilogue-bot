@@ -53,7 +53,7 @@
     "keep_done_days": 3,
     "auto_complete_days": 14,
     "archive_done_hours": 24,
-    "quiet_archive_days": 3,
+    "quiet_archive_days": 9,
     "max_age_days": 30,
     "buttons": true
   },
