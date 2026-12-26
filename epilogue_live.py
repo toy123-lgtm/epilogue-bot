@@ -842,6 +842,15 @@ async def on_thread_tool(inter, cid):
             except discord.HTTPException:
                 pass
         return await inter.followup.send(note, ephemeral=True, allowed_mentions=NONE)
+    if cid == "tt:redo":  # 카드의 [🔁 이 멤버로 다시 입장하기]: 지금 파티원 그대로 새 기록(쿨타임 중이면 안내만)
+        await inter.response.defer(ephemeral=True, thinking=True)
+        ok, note = await work(cool.thread_again, CFG, tid, uid, me)
+        if ok:  # 새 카드가 올라가 고정됐으니 예전 카드(고정 포함)는 지움
+            try:
+                await inter.message.delete()
+            except discord.HTTPException:
+                pass
+        return await inter.followup.send(note, ephemeral=True, allowed_mentions=NONE)
     if cid == "tt:keep":  # 닫자는 글의 [계속 쓰기]
         await inter.response.defer(ephemeral=True, thinking=True)
         await work(cool.ask_keep, CFG, tid)

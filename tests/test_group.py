@@ -796,6 +796,22 @@ class ClosePromptTest(unittest.TestCase):
         self.assertIn("tt:close", ids)
         self.assertIn("tt:tag", ids)
 
+    def test_party_card_has_rejoin_only_in_party_thread(self):
+        with mock.patch.object(cool, "next_at", lambda cfg, p: 0), mock.patch.object(cool, "label", lambda c, k: k), \
+                mock.patch.object(cool, "_who", lambda *a, **k: ""):
+            base = {"raid": "zakum", "at": 0, "members": ["1"], "by": "1", "ch": "9", "parent": "55"}
+            ids = lambda p: [c["custom_id"] for r in cool.card({}, "p1", p)["components"] for c in r["components"]]
+            self.assertIn("tt:redo", ids(base))
+            self.assertNotIn("tt:redo", ids(dict(base, room=True)))
+            self.assertNotIn("tt:redo", ids(dict(base, parent=None)))
+        self.assertTrue(all(len(r["components"]) <= 5 for r in cool.card({}, "p1", dict(base, parent="55"))["components"]))
+
+    def test_pin_card_failure_is_harmless(self):
+        def boom(*a):
+            raise RuntimeError("403 50013")
+        with mock.patch.object(bot, "log", lambda *a: None):
+            self.assertFalse(cool.pin_card("T", "M", boom))
+
 
 class RefreshCardsTest(unittest.TestCase):
     def test_old_cards_get_new_buttons_and_archived_skipped(self):
