@@ -1298,6 +1298,39 @@ def _raid_of(cfg, name):
     return next((k for k in conf(cfg)[1] if name.startswith(label(cfg, k) + " ")), None)
 
 
+def party_redo(cfg, tid, uid, me=None, now=None):
+    """카드의 [🔁 이 멤버로 다시 입장하기]: 기록이 아직 남아 있으면 카드·스레드·고정은 그대로 두고 입장 시각만 지금으로 바꿈
+    (알림 신청자는 유지, 분배글 연결은 새 회차라 비움). 기록이 이미 정리됐으면 thread_again으로 새 카드.
+    (성공 여부, 안내, 카드를 그 자리에서 고쳤는지)"""
+    tid, uid = str(tid), str(uid)
+    now = now or now_ms()
+    st, r = _st()
+    mine = [(k, q) for k, q in r["parties"].items() if q.get("ch") == tid and q.get("parent") and not q.get("room")]
+    if not mine:
+        ok, note = thread_again(cfg, tid, uid, me, now=now)
+        return ok, note, False
+    pid, p = mine[-1]
+    if p["members"] == "all" or uid not in p["members"]:
+        return False, "이 파티원만 누를 수 있어요.", True
+    if next_at(cfg, p) > now:
+        return False, (f"아직 입장할 수 없어요. 다시 입장 가능: **{when(next_at(cfg, p))}부터**"), True
+    dup = clash(cfg, {k: q for k, q in r["parties"].items() if k != pid}, p["raid"], p["members"], now)
+    if dup:
+        return False, dup, True
+    p["at"], p["sent"] = now, False
+    p.pop("post", None)
+    g = st.setdefault("group", {})
+    for k in ("ask", "closed", "prompted", "snap"):
+        (g.get(k) or {}).pop(tid, None)
+    track(st, "record", [p["by"]] + p["members"], p["raid"], now, actor=uid)
+    bot.save_state(st)
+    _edit_card(cfg, pid, p)
+    refresh_board(cfg, now=now)
+    _retitle(cfg, p)
+    return True, (f"{label(cfg, p['raid'])} 입장 시각을 {when(now)}로 바꿨어요. 같은 스레드·카드를 그대로 써요. "
+                  f"다시 입장 가능: **{when(next_at(cfg, p))}부터**"), True
+
+
 def thread_again(cfg, tid, uid, me=None, now=None):
     """일주일 지난 파티 스레드의 [✅ 이 멤버로 입장 기록]: 같은 스레드에 새 기록을 만들고 이름을 새 시각으로.
     (성공 여부, 안내)"""
