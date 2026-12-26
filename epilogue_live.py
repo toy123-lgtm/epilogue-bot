@@ -659,6 +659,8 @@ async def on_raid_button(inter, cid):
             content=pick_text(token, f"🔊 **{name}**에 있는 사람을 불러왔어요. 구경만 하러 온 사람은 빼 주세요."), view=pick_view(token))
     if act == "pv":  # 기록 화면 → 비공개 대화
         return await pv_start(inter, arg, edit=True)
+    if act == "mem":  # 카드 [👥 인원 관리]: 추가·빼기 중 고르기
+        return await inter.response.send_message("누구를 바꿀까요?", ephemeral=True, view=MemberChoiceView(arg))
     if act == "add":
         return await inter.response.send_message("파티에 추가할 사람을 골라 주세요. 스레드에 초대되고 카드·다시 입장 가능 시각에 반영돼요.",
                                                  view=AddView(arg), ephemeral=True)
@@ -1006,6 +1008,14 @@ def log_usage(inter):
         asyncio.get_running_loop().run_in_executor(CONFESS_WORKER, lambda: usage.add(key, str(inter.user.id), lag=lag))
     except Exception:
         logging.exception("사용 기록 실패")
+
+
+class MemberChoiceView(discord.ui.View):
+    """[👥 인원 관리] 뒤에 나오는 나만 보이는 선택: [➕ 추가]는 기존 인원 추가, [➖ 빼기]는 기존 인원 빼기 입력창."""
+    def __init__(self, pid):
+        super().__init__(timeout=300)
+        self.add_item(discord.ui.Button(label="인원 추가", emoji="➕", style=discord.ButtonStyle.secondary, custom_id=f"raid:add:{pid}"))
+        self.add_item(discord.ui.Button(label="인원 빼기", emoji="➖", style=discord.ButtonStyle.secondary, custom_id="tt:del"))
 
 
 @client.event
