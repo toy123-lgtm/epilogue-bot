@@ -694,6 +694,37 @@ class ClosePromptTest(unittest.TestCase):
         self.assertFalse(self.again(st, "1")[0])  # 두 번 눌러도 한 번만 기록
         self.assertEqual(len(st["raid"]["parties"]), 1)
 
+    def redo(self, st, uid, now):
+        calls = []
+
+        def api(method, path, body=None, **kw):
+            calls.append((method, path, body))
+            return {"id": "M"}
+        with mock.patch.object(bot, "api", api), mock.patch.object(bot, "thread_call", lambda tid, *a, **k: api(*a)), \
+                mock.patch.object(bot, "DRY", False), mock.patch.object(bot, "log", lambda *a: None), \
+                mock.patch.object(bot, "load_state", lambda: st), mock.patch.object(bot, "save_state", lambda s: None), \
+                mock.patch.object(cool, "refresh_board", lambda *a, **k: None):
+            res = cool.party_redo(self.CFG, "T", uid, "BOT", now=now)
+        return res, calls
+
+    def test_redo_keeps_card_and_thread_changes_only_time(self):
+        rec = {"raid": "zakum", "at": 0, "members": ["1", "2"], "by": "1", "ch": "T", "parent": "300",
+               "msg": "C", "subs": ["2"], "post": "D", "sent": True}
+        st = {"raid": {"parties": {"p1": rec}, "seq": 1}, "group": {"closed": {"T": 1}}}
+        (ok, note, inplace), calls = self.redo(st, "1", 1)  # 쿨타임 중
+        self.assertFalse(ok)
+        self.assertEqual(calls, [])
+        now = self.NOW + 30 * cool.DAY
+        (ok, note, inplace), calls = self.redo(st, "1", now)
+        self.assertTrue(ok and inplace)
+        p = st["raid"]["parties"]["p1"]
+        self.assertEqual((p["at"], p["subs"], p["sent"], p["msg"]), (now, ["2"], False, "C"))
+        self.assertNotIn("post", p)
+        self.assertEqual(len(st["raid"]["parties"]), 1)
+        self.assertTrue([c for c in calls if c[0] == "PATCH" and c[1] == "/channels/T/messages/C"])  # 같은 카드 수정
+        self.assertFalse([c for c in calls if c[0] == "POST"])  # 새 메시지·스레드 없음
+        self.assertFalse(self.redo(st, "9", now)[0][0])  # 파티원 아님
+
     def test_pruned_record_keeps_members_for_button(self):
         st = self.state(done_at=1)
         with mock.patch.object(cool, "_st", lambda: (st, st["raid"])), \
