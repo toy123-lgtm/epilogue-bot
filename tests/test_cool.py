@@ -368,13 +368,14 @@ class PartyThreadTest(unittest.TestCase):
         edits = [(i, b) for i, (m, pa, b) in enumerate(self.calls) if m == "PATCH" and "/messages/" in pa]
         self.assertTrue(edits and edits[0][0] > card_at)
         self.assertEqual(edits[0][1]["content"], "<@5> <@6> <@7>")
-        holder = self.calls[card_at + 1][2]
+        holder = [b for m, pa, b in self.calls[card_at + 1:] if m == "POST" and pa == "/channels/m1/messages"][0]
         self.assertEqual(holder["flags"], cool.SILENT)
         self.assertFalse([pa for m, pa, b in self.calls if "/thread-members/" in pa and m == "PUT"])
         p = self.parties()["p1"]
         self.assertEqual((p["ch"], p["parent"]), ("m1", "CH"))
         self.assertIn(("POST", "/channels/m1/messages"), [(m, pa) for m, pa, b in self.calls])
         self.assertIn("<#m1>", note)
+        self.assertIn(("PUT", "/channels/m1/pins/m2"), [(m, pa) for m, pa, b in self.calls])  # 카드는 고정
         # 🔔 알림은 스레드 안에 카드 답글로
         cool.subscribe(cfg, "p1", "6")
         self.calls.clear()

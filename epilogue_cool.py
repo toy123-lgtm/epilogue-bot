@@ -283,6 +283,7 @@ def card(cfg, pid, p):
             rows[1]["components"] += [{"type": 2, "style": 2, "custom_id": "tt:del", "label": "인원 빼기", "emoji": {"name": "➖"}},
                                       {"type": 2, "style": 2, "custom_id": "tt:tag", "label": "멤버 전체 태그",
                                        "emoji": {"name": "📣"}}, RENAME, CLOSE]
+            rows.append({"type": 1, "components": [REJOIN]})
     return {"content": body[:1990], "components": rows, "allowed_mentions": {"parse": []}}
 
 
@@ -440,6 +441,8 @@ def record(cfg, key, by, members, ch, at_text=None, now=None, src=None, room_par
         msg = bot.thread_call(p["ch"], "POST", f"/channels/{p['ch']}/messages", card(cfg, pid, p))
         p["msg"] = msg["id"]
         if p.get("parent"):  # 카드를 먼저 올리고 사람을 넣어야 카드 알림이 안 감
+            if not p.get("room"):
+                pin_card(p["ch"], p["msg"])
             quiet_add(p["ch"], members)
     bot.save_state(st)
     refresh_board(cfg, now=now)
@@ -494,6 +497,7 @@ def migrate_private(cfg):
         old_ch, old_msg = p["ch"], p["msg"]
         msg = bot.api("POST", f"/channels/{tid}/messages", card(cfg, pid, dict(p, ch=tid, parent=old_ch)))
         p["ch"], p["parent"], p["msg"] = tid, old_ch, msg["id"]
+        pin_card(tid, msg["id"], lambda t, m, path: bot.api(m, path))
         quiet_add(tid, p["members"])
         bot.save_state(st)
         try:
@@ -584,10 +588,23 @@ def drop_pin_notice(tid, mid):
     """고정하면 생기는 '메시지를 고정했어요' 시스템 메시지(type 6)를 지움. 실패해도 그만."""
     try:
         for m in bot.api("GET", f"/channels/{tid}/messages?limit=5") or []:
-            if m.get("type") == 6 and str((m.get("message_reference") or {}).get("message_id")) == str(mid):
+            if isinstance(m, dict) and m.get("type") == 6 and str((m.get("message_reference") or {}).get("message_id")) == str(mid):
                 bot.thread_call(tid, "DELETE", f"/channels/{tid}/messages/{m['id']}")
     except RuntimeError as e:
         bot.log(f"고정 안내 메시지 삭제 실패 ({str(e)[:80]})")
+
+
+def pin_card(tid, mid, call=None):
+    """파티 카드를 스레드 맨 위에 고정 (대화가 쌓여도 버튼이 보이게). 고정 안내 시스템 메시지는 지움.
+    실패(봇에 메시지 고정/관리 권한 없음, 고정 50개 초과 등)해도 카드 게시에는 영향 없음."""
+    call = call or bot.thread_call
+    try:
+        call(tid, "PUT", f"/channels/{tid}/pins/{mid}")
+    except RuntimeError as e:
+        bot.log(f"파티 카드 고정 실패 — 봇에 메시지 고정/관리 권한 필요 ({str(e)[:100]})")
+        return False
+    drop_pin_notice(tid, mid)
+    return True
 
 
 def clash(cfg, parties, key, members, at):
@@ -618,7 +635,7 @@ def _edit_card(cfg, pid, p):
             bot.log(f"카드 수정 실패 ({str(e)[:80]})")
 
 
-CARD_V = 4  # 카드 버튼 줄이 바뀔 때 올림 (📣·📁 = 2, ✏️ = 3, 🎲 빼고 ➖ 인원 빼기 = 4)
+CARD_V = 5  # 카드 버튼 줄이 바뀔 때 올림 (📣·📁 = 2, ✏️ = 3, 🎲 빼고 ➖ 인원 빼기 = 4, 🔁 다시 입장 + 카드 고정 = 5)
 
 
 def refresh_cards(cfg):
@@ -636,6 +653,8 @@ def refresh_cards(cfg):
         try:
             if bot.api("PATCH", f"/channels/{p['ch']}/messages/{p['msg']}", {"components": card(cfg, pid, p)["components"]}) is not None:
                 n += 1
+                if p.get("parent") and not p.get("room"):  # 예전 카드도 한 번 고정
+                    pin_card(p["ch"], p["msg"], lambda t, m, path: bot.api(m, path))
         except RuntimeError as e:
             if "50083" not in str(e):
                 bot.log(f"카드 버튼 갱신 실패 ({str(e)[:80]})")
@@ -1737,6 +1756,7 @@ def tt_buttons(rec=False):
     return row
 
 
+REJOIN = {"type": 2, "style": 3, "custom_id": "tt:redo", "label": "이 멤버로 다시 입장하기", "emoji": {"name": "🔁"}}
 DROP = {"type": 2, "style": 4, "custom_id": "tt:drop", "label": "방 삭제", "emoji": {"name": "🗑️"}}
 RENAME = {"type": 2, "style": 2, "custom_id": "tt:name", "label": "이름 바꾸기", "emoji": {"name": "✏️"}}
 CLOSE = {"type": 2, "style": 2, "custom_id": "tt:close", "label": "닫기", "emoji": {"name": "📁"}}
