@@ -279,11 +279,9 @@ def card(cfg, pid, p):
                         "emoji": {"name": "📝"}})
         rows.append({"type": 1, "components": [  # 한 줄에 버튼 5개까지라 둘째 줄 (아이템 추첨은 별도 채널에서 해서 뺌)
             {"type": 2, "style": 2, "custom_id": f"raid:add:{pid}", "label": "인원 추가", "emoji": {"name": "➕"}}]})
-        if p.get("parent") and not p.get("room"):  # 파티 스레드: 파티원 한 번에 부르기 (대화방엔 위 버튼 줄에 이미 있음)
-            rows[1]["components"] += [{"type": 2, "style": 2, "custom_id": "tt:del", "label": "인원 빼기", "emoji": {"name": "➖"}},
-                                      {"type": 2, "style": 2, "custom_id": "tt:tag", "label": "멤버 전체 태그",
-                                       "emoji": {"name": "📣"}}, RENAME, CLOSE]
-            rows.append({"type": 1, "components": [REJOIN]})
+        if p.get("parent") and not p.get("room"):  # 파티 스레드: 인원 추가·빼기는 [인원 관리] 하나로, 📣는 채팅이 쌓이면 맨 아래 줄로 따라와서 카드엔 없음
+            rows[1]["components"] = [{"type": 2, "style": 2, "custom_id": f"raid:mem:{pid}", "label": "인원 관리",
+                                      "emoji": {"name": "👥"}}, RENAME, CLOSE, REJOIN]
     return {"content": body[:1990], "components": rows, "allowed_mentions": {"parse": []}}
 
 
@@ -635,7 +633,7 @@ def _edit_card(cfg, pid, p):
             bot.log(f"카드 수정 실패 ({str(e)[:80]})")
 
 
-CARD_V = 5  # 카드 버튼 줄이 바뀔 때 올림 (📣·📁 = 2, ✏️ = 3, 🎲 빼고 ➖ 인원 빼기 = 4, 🔁 다시 입장 + 카드 고정 = 5)
+CARD_V = 6  # 카드 버튼 줄이 바뀔 때 올림 (📣·📁 = 2, ✏️ = 3, 🎲 빼고 ➖ 인원 빼기 = 4, 🔁 다시 입장 + 카드 고정 = 5, 👥 인원 관리로 합치고 📣 뺌 = 6)
 
 
 def refresh_cards(cfg):

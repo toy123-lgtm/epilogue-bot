@@ -788,13 +788,13 @@ class ClosePromptTest(unittest.TestCase):
         self.assertIn("에서만 닫을", res)
         self.assertNotIn(("PATCH", "/channels/T", {"archived": True}), calls)
 
-    def test_party_card_has_close_and_tag(self):
+    def test_party_card_has_close_and_members(self):
         with mock.patch.object(cool, "next_at", lambda cfg, p: 0), mock.patch.object(cool, "label", lambda c, k: k), \
                 mock.patch.object(cool, "_who", lambda *a, **k: ""):
             p = {"raid": "zakum", "at": 0, "members": ["1"], "by": "1", "ch": "9", "parent": "55"}
             ids = [c["custom_id"] for r in cool.card({}, "p1", p)["components"] for c in r["components"]]
         self.assertIn("tt:close", ids)
-        self.assertIn("tt:tag", ids)
+        self.assertIn("raid:mem:p1", ids)
 
     def test_party_card_has_rejoin_only_in_party_thread(self):
         with mock.patch.object(cool, "next_at", lambda cfg, p: 0), mock.patch.object(cool, "label", lambda c, k: k), \
@@ -847,7 +847,7 @@ class RefreshCardsTest(unittest.TestCase):
             cool.refresh_cards({})
         body = [c for c in calls if c[0] == "PATCH"][0][2]
         ids = [c["custom_id"] for r in body["components"] for c in r["components"]]
-        self.assertIn("tt:tag", ids)
+        self.assertIn("tt:close", ids)
         self.assertEqual(set(body), {"components"})  # 내용·멘션은 안 건드림
 
 
