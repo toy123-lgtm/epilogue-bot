@@ -410,6 +410,7 @@ def record(cfg, key, by, members, ch, at_text=None, now=None, src=None, room_par
             if q.get("room"):  # 대화방 안의 알림·카드 버튼으로 다시 기록: 그 방에 그대로
                 room_parent = room_parent or q["parent"]
             else:
+                reuse = reuse or q["ch"]  # 파티 스레드 안에서 다시 기록하면 새 스레드 대신 그 스레드를 이어 씀 (토이 12/27)
                 ch = q["parent"]
             break
     if room_parent and members == "all":  # 길드 전체 레이드는 모두 보이는 기록 채널에
@@ -425,8 +426,11 @@ def record(cfg, key, by, members, ch, at_text=None, now=None, src=None, room_par
         p["src"] = str(src)  # 소그룹-대화 글: 분배가 끝나면 같이 보관
     if room_parent and members != "all":
         p["parent"], p["room"] = str(room_parent), True  # 카드가 비공개 대화방 안에 있음 (방은 기록과 별개로 남김)
+    old_cards = []
     if reuse and members != "all":
         for old in [k for k, q in r["parties"].items() if q.get("ch") == str(reuse)]:
+            if r["parties"][old].get("msg"):
+                old_cards.append(r["parties"][old]["msg"])
             r["parties"].pop(old)  # 겹치는 쿨타임은 위에서 걸렀으므로 끝난 기록
         p["ch"], p["parent"] = str(reuse), ch
     r["parties"][pid] = p
@@ -441,6 +445,13 @@ def record(cfg, key, by, members, ch, at_text=None, now=None, src=None, room_par
         if p.get("parent"):  # 카드를 먼저 올리고 사람을 넣어야 카드 알림이 안 감
             if not p.get("room"):
                 pin_card(p["ch"], p["msg"])
+            for om in old_cards:  # 이어 쓰는 스레드의 예전 카드(고정 포함)는 지움
+                try:
+                    bot.thread_call(p["ch"], "DELETE", f"/channels/{p['ch']}/messages/{om}")
+                except RuntimeError as e:
+                    bot.log(f"예전 카드 삭제 실패 ({str(e)[:80]})")
+            if reuse:
+                _retitle(cfg, p)
             quiet_add(p["ch"], members)
     bot.save_state(st)
     refresh_board(cfg, now=now)
@@ -1283,6 +1294,8 @@ def again(cfg, pid, uid, ch, now=None):
     p = r["parties"].get(pid)
     if not p:
         return False, "지난 기록이라 같은 파티를 찾을 수 없어요. 버튼판에서 새로 기록해 주세요."
+    if p.get("parent") and not p.get("room") and p["members"] != "all" and str(ch) == p.get("ch"):
+        return party_redo(cfg, p["ch"], uid, now=now)[:2]  # 파티 스레드의 알림 버튼: 새 글 없이 그 기록의 시각만 갱신
     ok, note = record(cfg, p["raid"], uid, [] if p["members"] == "all" else p["members"], ch, now=now)
     if ok:
         st, r = _st()
@@ -1361,7 +1374,6 @@ def thread_again(cfg, tid, uid, me=None, now=None):
             (g.get(k) or {}).pop(tid, None)
         bot.save_state(st)
         _edit_card(cfg, npid, new)
-        _retitle(cfg, new)
         note = (f"{label(cfg, p['raid'])} 기록했어요. 이 스레드를 이어 써요. "
                 f"다시 입장 가능: **{when(next_at(cfg, new))}부터**")
     return ok, note
