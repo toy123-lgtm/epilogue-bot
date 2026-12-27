@@ -837,7 +837,7 @@ async def on_thread_tool(inter, cid):
         return await inter.followup.send(note, ephemeral=True)
     if cid == "tt:again":  # 일주일 지난 스레드의 [✅ 이 멤버로 입장 기록]
         await inter.response.defer(ephemeral=True, thinking=True)
-        ok, note = await work(cool.thread_again, CFG, tid, uid, me)
+        ok, note, _ = await work(cool.party_redo, CFG, tid, uid, me)
         if ok:
             try:
                 await inter.message.delete()

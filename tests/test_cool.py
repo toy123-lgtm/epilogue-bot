@@ -44,7 +44,7 @@ class RaidTest(unittest.TestCase):
         self.calls = []
         self.n = 0
 
-        def api(method, path, body=None, reason=None):
+        def api(method, path, body=None, reason=None, **kw):
             self.calls.append((method, path, body))
             self.n += 1
             return {"id": f"m{self.n}"}
@@ -383,11 +383,18 @@ class PartyThreadTest(unittest.TestCase):
         alert = [(pa, b) for m, pa, b in self.calls if m == "POST"]
         self.assertEqual(alert[0][0], "/channels/m1/messages")
         self.assertEqual(alert[0][1]["allowed_mentions"], {"users": ["6"]})
-        # 알림의 '같은 파티로 입장 기록'(스레드 안)은 원래 채널에 새 스레드
+        # 알림의 '같은 파티로 입장 기록'(스레드 안)은 새 스레드·새 글 없이 그 기록의 시각만 갱신 (토이 12/27)
         self.calls.clear()
         ok, _ = cool.again(cfg, "p1", "5", "m1", now=self.t0 + 24 * H + 60000)
         self.assertTrue(ok)
-        self.assertEqual(self.calls[0][1], "/channels/CH/threads")
+        self.assertFalse([c for c in self.calls if c[1].endswith("/threads") or c[0] == "POST"])
+        self.assertEqual(self.parties()["p1"]["at"], self.t0 + 24 * H + 60000)
+        # 파티원을 바꿔 기록(새 기록)도 같은 스레드를 이어 쓰고 예전 카드는 지움
+        self.calls.clear()
+        ok, _ = cool.record(cfg, "zakum", "5", ["6", "8"], "m1", now=self.t0 + 24 * H + 60000 + 10 * 24 * H)
+        self.assertTrue(ok)
+        self.assertFalse([c for c in self.calls if c[1].endswith("/threads")])
+        self.assertTrue([c for c in self.calls if c[0] == "DELETE" and "/messages/" in c[1]])
 
     def test_falls_back_to_public_card(self):
         cfg = {"guild_id": "G", "staff_role_ids": ["staff"]}
