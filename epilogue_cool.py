@@ -997,7 +997,7 @@ def forum_for(cfg, key):
     return f, [t for t in (unpaid, kind) if t]
 
 
-POST_FIELDS = (("drop", "드랍템"), ("guests", "외부인"), ("split", "나누는 인원"), ("each", "1인당 분배금"), ("memo", "메모"))
+POST_FIELDS = (("drop", "드랍템"), ("guests", "외부인"), ("each", "1인당 분배금"), ("memo", "메모"))
 
 
 def guests(f):
@@ -1013,7 +1013,6 @@ def guests(f):
 def targets(others, f):
     """체크리스트 대상: 태그한 사람 + 외부인('x:이름')."""
     return list(others) + [f"x:{g}" for g in guests(f)]
-FEE = 5  # 기본 판매 수수료(%). 상점 판매는 0
 
 
 def money(text):
@@ -1037,42 +1036,15 @@ def meso(v):
     return out.strip()
 
 
-def calc(drop, n):
-    """드랍템 한 줄에 하나: '아이템 금액' (수수료 5%) / '아이템 금액 상점' (0%) / '아이템 금액 3%' (직접 지정).
-    (본문 줄 목록, 수수료 뺀 합계, 1인당 금액). 금액이 없는 줄은 '금액 미정'으로 두고 합계에서 뺌."""
-    lines, total = [], 0
-    for raw in (drop or "").splitlines():
-        line = raw.strip().lstrip("-·•*").strip()
-        if not line:
-            continue
-        fee = FEE
-        shop = re.search(r"\(?상점(?:판매)?\)?", line)
-        if shop:
-            fee, line = 0, (line[:shop.start()] + line[shop.end():]).strip()
-        pm = re.search(r"(\d+(?:\.\d+)?)\s*%", line)
-        if pm:
-            fee, line = float(pm[1]), (line[:pm.start()] + line[pm.end():]).strip()
-        # 마지막 단어가 금액. 그 앞 단어가 억/만/천으로 끝나면 같이 묶음 (예: '1억 2000만', '장공 10 5000만')
-        words, amt, name = line.split(), None, line
-        if len(words) >= 2 and money(words[-1]) is not None:
-            k = len(words) - 1
-            while k > 1 and re.fullmatch(r"[\d.,]+[억만천]", words[k - 1]):
-                k -= 1
-            amt, name = money("".join(words[k:])), " ".join(words[:k])
-        if amt is None:
-            lines.append(f"· {name} (금액 미정)")
-            continue
-        net = int(amt * (100 - fee) / 100)
-        total += net
-        tag = "상점" if shop and fee == 0 else f"수수료 {fee:g}%"
-        lines.append(f"· {name} {meso(amt)} ({tag}) → {meso(net)}")
-    each = total // n if total and n else 0
-    return lines, total, each
+def drop_lines(text):
+    """드랍템 칸을 줄마다 '· 내용'으로. 금액은 적은 그대로 보여 줌 (계산 안 함)."""
+    lines = [x.strip().lstrip("-·•*").strip() for x in (text or "").splitlines()]
+    return [f"· {x}" for x in lines if x]
 
 
 def post_body(cfg, p, uid, f):
-    """분배글 본문. 드랍템 금액으로 수수료(기본 5%, 상점 0)를 빼고 파티 인원수로 나눈 1인당 금액을 계산.
-    1인당을 직접 적으면 그 값을 씀. 사람마다 금액이 다르면 메모에. 빈 칸은 '미정'."""
+    """분배글 본문. 드랍템·1인당 금액은 적은 그대로 (자동 계산은 수수료를 두 번 빼는 일이 있어 없앰).
+    사람마다 금액이 다르면 메모에. 빈 칸은 '미정'."""
     others = [u for u in p["members"] if u != uid]
     head = f"💰 **{label(cfg, p['raid'])} 분배금** · 입장 {when(p['at'])}"
     return _body(head, uid, others, f, "카드의 [📝 분배글]을 다시 눌러"), others
@@ -1080,20 +1052,12 @@ def post_body(cfg, p, uid, f):
 
 def _body(head, uid, others, f, how):
     gs = guests(f)
-    n = len(others) + len(gs) + 1  # 기본: 정산하는 사람 + 태그된 사람 + 외부인
-    m = re.search(r"\d+", f.get("split") or "")
-    custom = bool(m) and 0 < int(m[0]) <= 100
-    if custom:  # 외부인(태그 안 된 손님)이 있으면 나누는 인원을 직접 지정
-        n = int(m[0])
-    items, total, each = calc(f.get("drop"), n)
+    items = drop_lines(f.get("drop"))
     lines = [head, f"정산: <@{uid}>"]
     lines.append("드랍템:" + ("" if items else " 미정"))
     lines += items
-    if total:
-        lines.append(f"합계(수수료 뺀 금액): **{meso(total)}** ÷ 나누는 인원 {n}명"
-                     + (" (직접 지정)" if custom else ""))
-    own = (f.get("each") or "").strip()
-    lines.append("1인당 분배금: " + (f"**{own}**" if own else f"**{meso(each)}** (자동 계산)" if each else "미정"))
+    each = (f.get("each") or "").strip()
+    lines.append("1인당 분배금: " + (f"**{each}**" if each else "미정"))
     memo = (f.get("memo") or "").strip()
     lines.append(f"메모: {memo}" if memo else "메모: -")
     lines += ["받을 사람: " + " ".join(f"<@{u}>" for u in others) + (" · 외부: " + ", ".join(gs) if gs else ""),
@@ -1230,7 +1194,7 @@ EDIT_BTN = [{"type": 1, "components": [
 
 
 def extra_post(cfg, key, uid, members, fields, now=None, src=None):
-    """/기타분배: 고른 사람(나 제외)을 받을 사람으로 기타-분배금 포럼에 글. 계산기·체크리스트는 입장 카드와 같음."""
+    """/기타분배: 고른 사람(나 제외)을 받을 사람으로 기타-분배금 포럼에 글. 본문·체크리스트는 입장 카드와 같음."""
     if key not in extras(cfg):
         return "모르는 콘텐츠예요."
     others = [u for u in dict.fromkeys(str(m) for m in members) if u != uid][:40]

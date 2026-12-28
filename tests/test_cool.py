@@ -295,7 +295,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class CalcTest(unittest.TestCase):
+class MoneyTest(unittest.TestCase):
     def test_money(self):
         self.assertEqual(cool.money("1200만"), 12_000_000)
         self.assertEqual(cool.money("1억2000만"), 120_000_000)
@@ -308,15 +308,13 @@ class CalcTest(unittest.TestCase):
         self.assertEqual(cool.meso(1_234_567), "123만 4,567")
         self.assertEqual(cool.meso(120_000_000), "1억 2000만")
 
-    def test_calc_fee_shop_custom(self):
-        lines, total, each = cool.calc("자쿰투구 1200만\n- 혼목 300만 상점\n장공 10 5000만 3%\n뭔가 템", 4)
-        self.assertEqual(lines[0], "· 자쿰투구 1200만 (수수료 5%) → 1140만")
-        self.assertEqual(lines[1], "· 혼목 300만 (상점) → 300만")
-        self.assertEqual(lines[2], "· 장공 10 5000만 (수수료 3%) → 4850만")
-        self.assertEqual(lines[3], "· 뭔가 템 (금액 미정)")
-        self.assertEqual(total, 11_400_000 + 3_000_000 + 48_500_000)
-        self.assertEqual(each, total // 4)
-        self.assertEqual(cool.calc("", 4), ([], 0, 0))
+
+class DropLinesTest(unittest.TestCase):
+    def test_amounts_shown_as_typed(self):
+        self.assertEqual(cool.drop_lines("자쿰투구 1200만\n- 혼목 300만 상점\n\n 장공 10 5000만 3%"),
+                         ["· 자쿰투구 1200만", "· 혼목 300만 상점", "· 장공 10 5000만 3%"])
+        self.assertEqual(cool.drop_lines(""), [])
+        self.assertEqual(cool.drop_lines(None), [])
 
 
 class HiddenRaidTest(unittest.TestCase):
