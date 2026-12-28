@@ -473,18 +473,17 @@ class RaidPostTest(Base):
         self.assertIn("🔥 자쿰", th["name"])
         starter = self.d.msgs[(tid, tid)]["content"]
         self.assertIn("<@20> <@21>", starter)
-        self.assertIn("· 자쿰투구 (금액 미정)", starter)
+        self.assertIn("· 자쿰투구", starter)
         self.assertIn("1인당 분배금: 미정", starter)  # 금액 자동 계산 없음
         self.assertNotIn(f"받을 사람: <@{AUTHOR}>", starter)
         # 다른 파티원이 누르면 새 글 없이 링크만, 올린 사람은 내용 고치기
         self.assertIn("이미 만든", cool.make_post(self.cfg, "p1", "20", [], {"each": "1억"}))
         self.assertEqual(cool.post_fields("p1")["drop"], "자쿰투구")
         self.assertIn("고쳤어요", cool.make_post(self.cfg, "p1", AUTHOR, [],
-                                               {"drop": "자쿰투구 600만\n혼목 300만 상점", "memo": "<@20> 250만, <@21> 350만"}))
+                                               {"drop": "자쿰투구 600만\n혼목 300만 상점", "each": "290만", "memo": "<@20> 250만, <@21> 350만"}))
         starter = self.d.msgs[(tid, tid)]["content"]
-        self.assertIn("· 자쿰투구 600만 (수수료 5%) → 570만", starter)
-        self.assertIn("합계(수수료 뺀 금액): **870만** ÷ 나누는 인원 3명", starter)
-        self.assertIn("1인당 분배금: **290만** (자동 계산)", starter)
+        self.assertIn("· 자쿰투구 600만\n· 혼목 300만 상점\n1인당 분배금: **290만**\n", starter)  # 적은 그대로
+        self.assertNotIn("수수료", starter)
         self.assertIn("<@21> 350만", starter)
         self.assertEqual(sum(1 for t in self.d.threads.values() if t.get("name")), 1)
 
@@ -527,22 +526,21 @@ class ExtraPostTest(Base):
         self.assertTrue(th["name"].startswith("🗼 네오도쿄 "))
         body = self.d.msgs[(tid, tid)]["content"]
         self.assertIn("받을 사람: <@20> <@21>", body)
-        self.assertIn("÷ 나누는 인원 3명", body)
-        self.assertIn("1인당 분배금: **950만** (자동 계산)", body)
+        self.assertIn("· 목걸이 3000만\n1인당 분배금: 미정", body)  # 금액을 적어도 계산하지 않음
 
         bot.distribute(self.cfg)
         rec = self.st()[tid]
         self.assertEqual(rec["author"], AUTHOR)
         self.assertIn("(0/2 완료)", self.body(tid))
 
-        # 외부인 포함 6명으로 직접 지정
-        cool.extra_edit(self.cfg, tid, AUTHOR, [], {"drop": "목걸이 3000만", "split": "6명"})
+        # 자동 계산이 있던 때 저장된 '나누는 인원' 값이 남아 있어도 무시
+        cool.extra_edit(self.cfg, tid, AUTHOR, [], {"drop": "목걸이 3000만", "split": "6명", "each": "475만"})
         body = self.d.msgs[(tid, tid)]["content"]
-        self.assertIn("÷ 나누는 인원 6명 (직접 지정)", body)
-        self.assertIn("1인당 분배금: **475만** (자동 계산)", body)
+        self.assertNotIn("나누는 인원", body)
+        self.assertIn("1인당 분배금: **475만**\n", body)
         self.assertIn("만 고칠 수", cool.extra_edit(self.cfg, tid, "20", [], {"each": "1억"}))
         self.assertIn("고쳤어요", cool.extra_edit(self.cfg, tid, STAFF, ["staff"], {"drop": "목걸이 6000만"}))
-        self.assertIn("1900만", self.d.msgs[(tid, tid)]["content"])
+        self.assertIn("· 목걸이 6000만", self.d.msgs[(tid, tid)]["content"])
         self.assertEqual(cool.extra_fields(tid)["drop"], "목걸이 6000만")
 
     def test_extra_tags_match_real_names(self):
@@ -574,8 +572,6 @@ class GuestAndClickTest(Base):
         self.assertIn(f"<#{tid}>", note)
         body = self.d.msgs[(tid, tid)]["content"]
         self.assertIn("받을 사람: <@20> · 외부: 용병철수, 99궁수", body)
-        self.assertIn("÷ 나누는 인원 4명", body)  # 나 + 태그 1 + 외부 2
-        self.assertIn("1인당 분배금: **1000만**", body)
         self.cfg["distribute"] = {"buttons": True}
         bot.distribute(self.cfg)
         rec = self.st()[tid]
